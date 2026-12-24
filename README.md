@@ -24,11 +24,11 @@ nix run . -- "$HOME"
 nix run . -- "$HOME" --time
 ```
 
-The flake supplies Blood 0.0.20, Clang, wgpu-native and the desktop tools. The graphical view needs a Vulkan driver and a Wayland or X11 session. On x86-64 the Blood compiler requires x86-64-v3. Tested on x86-64 NixOS with Wayland.
+The flake supplies Blood 0.0.22, Clang, wgpu-native and the desktop tools. The graphical view needs a Vulkan driver and a Wayland or X11 session. On x86-64 the Blood compiler requires x86-64-v3. Tested on x86-64 NixOS with Wayland.
 
 Linux uses flat tiles. The liquid effects and 3D view require Metal. Scans count allocated blocks, skip mounted subdirectories and do not follow directory symlinks. Scan each mounted volume separately. Reflinks can count more than once. The desktop actions use xdg-open and GIO Trash.
 
-For local development with Blood 0.0.20 already installed, run `nix develop`, then `blood pkg fetch` and `blood test`.
+For local development with Blood 0.0.22 already installed, run `nix develop`, then `blood pkg fetch` and `blood test`.
 
 ## Windows preview
 
@@ -61,7 +61,7 @@ Worktrees and individual large files are for inspection only. Run Git checks onl
 
 ## Build for Windows
 
-Use Blood 0.0.20 on Linux or macOS to generate the Windows build files.
+Use Blood 0.0.22 on Linux or macOS to generate the Windows build files.
 
 ```sh
 blood pkg fetch
@@ -72,7 +72,7 @@ Copy the Blood distribution license and notices into that directory as shown in 
 
 ## Build for macOS
 
-Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 or later and [Blood](https://blood-lang.org). The project pins Blood 0.0.20 and the UI library revision.
+Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 or later and [Blood](https://blood-lang.org). The project pins Blood 0.0.22 and the UI library revision.
 
 ```sh
 git clone https://github.com/cyriltovena/leech.git

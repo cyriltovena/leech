@@ -26,8 +26,8 @@ jobs:
           set -eu
           compiler="$RUNNER_TEMP/blood"
           mkdir "$compiler"
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
-          echo "84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7  $compiler/dist.tgz" | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $compiler/dist.tgz" | sha256sum -c -
           tar xzf "$compiler/dist.tgz" -C "$compiler"
           export BLOOD_STD_STORE="$compiler/std-store"
           "$compiler/blood" pkg fetch
