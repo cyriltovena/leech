@@ -1,4 +1,4 @@
-// Drives one Leech window through macOS accessibility. Called by verify-leech.sh.
+// Drives one Leech window through macOS accessibility. Called by window.sh.
 import AppKit
 import ApplicationServices
 
@@ -18,13 +18,27 @@ struct Item {
     let text: String
 }
 
-func walk(_ element: AXUIElement, into items: inout [Item]) {
-    let role = attribute(element, kAXRoleAttribute) as? String ?? ""
-    if role == "AXMenuBar" { return }
-    let texts = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
-        .compactMap { attribute(element, $0) as? String }.filter { !$0.isEmpty }
+/// Reads all attributes in one request. Leech answers a request only once per event loop turn.
+/// False when any part could not be read, so missing text is never mistaken for absent text.
+func walk(_ element: AXUIElement, into items: inout [Item]) -> Bool {
+    let names = [kAXRoleAttribute, kAXChildrenAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
+    var values: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values) == .success,
+          let found = values as? [AnyObject], found.count == names.count,
+          let role = found[0] as? String, !found.contains(where: isReadFailure) else { return false }
+    if role == "AXMenuBar" { return true }
+    let texts = found[2...].compactMap { $0 as? String }.filter { !$0.isEmpty }
     items.append(Item(element: element, role: role, text: texts.joined(separator: " | ")))
-    for child in attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, into: &items) }
+    for child in found[1] as? [AXUIElement] ?? [] where !walk(child, into: &items) { return false }
+    return true
+}
+
+/// An attribute that an element does not have is normal. No answer, or an element that is gone, is not.
+func isReadFailure(_ value: AnyObject) -> Bool {
+    guard CFGetTypeID(value) == AXValueGetTypeID() else { return false }
+    var error = AXError.success
+    guard AXValueGetValue(value as! AXValue, .axError, &error) else { return false }
+    return error == .cannotComplete || error == .invalidUIElement || error == .failure
 }
 
 /// Converts one raw frame from `leech --render`, which is 2880 by 1800 BGRA.
@@ -48,10 +62,20 @@ guard AXIsProcessTrusted() else {
 }
 let app = AXUIElementCreateApplication(pid)
 
-func snapshot() -> [Item] {
+/// Nil unless the whole window could be read.
+func read() -> [Item]? {
     var items: [Item] = []
-    walk(app, into: &items)
-    return items
+    return walk(app, into: &items) && items.contains { $0.role == "AXWindow" } ? items : nil
+}
+
+/// Tries again because a redraw can remove an element during a read.
+func snapshot() -> [Item] {
+    let end = Date().addingTimeInterval(5)
+    repeat {
+        if let items = read() { return items }
+        usleep(100_000)
+    } while Date() < end
+    fail("cannot read the window. Leech may be busy or closing")
 }
 
 func press(_ item: Item) {
