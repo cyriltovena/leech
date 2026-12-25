@@ -41,7 +41,12 @@ uint64_t leech_text_image(uint64_t host, uint64_t previous, const Label *labels,
 #endif
     if (!count || count > capacity) return 0;
     @autoreleasepool {
-        const int width = 4096, scale = 2;
+        const int width = 4096;
+        // A wide window can fit a label longer than half the texture width.
+        int scale = 2;
+        for (uint64_t i = 0; i < count; i++) {
+            if (labels[i].rect.z > (width - 2) / 2) scale = 1;
+        }
         int x = 1, y = 1, row = 0;
         for (uint64_t i = 0; i < count; i++) {
             const Label *r = labels + i;
@@ -73,6 +78,7 @@ uint64_t leech_text_image(uint64_t host, uint64_t previous, const Label *labels,
         NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
             pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
             isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:width*4 bitsPerPixel:32];
+        if (!bitmap) return 0;
         NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
         if (!gc) return 0;
         [NSGraphicsContext saveGraphicsState];
@@ -87,6 +93,7 @@ uint64_t leech_text_image(uint64_t host, uint64_t previous, const Label *labels,
             if (!r->size || !r->length || !r->rgba[3]) continue;
             NSString *str = [[NSString alloc] initWithBytes:text+r->offset length:r->length encoding:NSUTF8StringEncoding];
             NSFont *font = face(r->face, r->size / 16.0);
+            if (!str || !font) continue;
             NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
             style.alignment = (r->align & 3) == 1 ? NSTextAlignmentCenter :
                 (r->align & 3) == 2 ? NSTextAlignmentRight : NSTextAlignmentLeft;
