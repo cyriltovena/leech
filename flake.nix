@@ -19,6 +19,10 @@
           inherit (pkgs) lib;
           llvm = pkgs.llvmPackages;
           wgpu = pkgs.wgpu-native;
+          # Blood names each dependency directory after its locked content hash.
+          uiHash = builtins.head (builtins.match
+            ''.*name: "ui"[^}]*hash: "blake3:([0-9a-f]{64})".*''
+            (builtins.readFile ./package.lock));
           desktopLibraries = with pkgs; [
             wayland
             libxcb
@@ -75,16 +79,43 @@
             # The UI emits optional ELF library names with inline assembly.
             # Use its portable branch for those sources and link explicitly.
             uiFlags=()
+            uiPatchRoot=
             for arg in "$@"; do
               case "$arg" in
                 -c|-S|-E|-M|-MM|-fsyntax-only) linkFlags=(); linkLibs=() ;;
                 */linux/*.c) uiFlags=(-U__ELF__) ;;
               esac
+              case "$arg" in
+                */${uiHash}/linux/shell_linux.c|\
+                */${uiHash}/linux/wgpu_linux.c)
+                  uiPatchRoot="$(realpath -- "$(dirname -- "$arg")/..")" ;;
+              esac
             done
+            run=(exec)
+            if [[ -n "$uiPatchRoot" ]]; then
+              # Patch only Clang's view. Blood still verifies the original pinned
+              # dependency; neither its mounted sources nor its cache are edited.
+              set -e
+              overlay="$(mktemp -d)"
+              trap 'rm -rf -- "$overlay"' EXIT
+              run=()
+              mkdir "$overlay/linux"
+              cp "$uiPatchRoot"/linux/{shell_linux.c,ui_linux.h,wgpu_linux.c} "$overlay/linux/"
+              chmod u+w "$overlay"/linux/*
+              ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 --silent -d "$overlay" -p1 < ${./tools/blood-ui-linux-materials.patch}
+              ${pkgs.jq}/bin/jq -n --arg src "$uiPatchRoot/linux" --arg dst "$overlay/linux" '
+                {version: 0, "use-external-names": false, roots: [
+                  {type: "directory", name: $src, contents: [
+                    ("shell_linux.c", "ui_linux.h", "wgpu_linux.c") as $file |
+                    {type: "file", name: $file, "external-contents": ($dst + "/" + $file)}
+                  ]}
+                ]}' > "$overlay/overlay.json"
+              uiFlags+=(-ivfsoverlay "$overlay/overlay.json")
+            fi
             # Ignore the shell's automatic include flags so the copies win.
             # Nix's Clang adds flags that are unused for syntax-only checks.
             export NIX_CFLAGS_COMPILE=
-            exec ${llvm.clang}/bin/clang -Qunused-arguments -nostdinc -DUI_LINUX_HAS_WGPU=1 \
+            "''${run[@]}" ${llvm.clang}/bin/clang -Qunused-arguments -nostdinc -DUI_LINUX_HAS_WGPU=1 \
               ${lib.concatMapStringsSep " " (root: "-isystem @prefix@/include/${root}") headerRoots} \
               "''${uiFlags[@]}" "''${linkFlags[@]}" "$@" "''${linkLibs[@]}"
             WRAPPER
@@ -101,6 +132,7 @@
                 pkgs.pkg-config
                 (lib.getBin pkgs.glib)
                 pkgs.xdg-utils
+                pkgs.zenity
               ];
               buildInputs = desktopLibraries;
 

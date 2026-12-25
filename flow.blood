@@ -148,7 +148,7 @@ fn Plane.local(m: Plane, x: f32, y: f32, full: ui.Rect) -> (f32, f32) {
     ((0.5 + (dx - m.skew * dy) / det / m.at.w) * full.w, (0.5 + (dy + m.slope * dx) / det / m.at.h) * full.h)
 }
 
-fn App.flow_hit(a: App, x: f32, y: f32, open: bool) -> Option<u32> {
+fn App.flow_hit(a: App, x: f32, y: f32) -> Option<u32> {
     let i = a.flow.layers.len()
     while i > 0 {
         i -= 1
@@ -156,8 +156,7 @@ fn App.flow_hit(a: App, x: f32, y: f32, open: bool) -> Option<u32> {
         let cs: view Vec<Cell> = a.flow.layers[i].tiles
         if hit(cs, u, v) is .Some(j) {
             let at = j
-            if open || !a.flow.detail { while cs[at].depth > 0 { at -= 1 } }
-            while cs[at].node == REST && cs[at].up != NONE { at = cs[at].up.to_u64() }
+            if !a.flow.detail { while cs[at].depth > 0 { at -= 1 } }
             if cs[at].node != REST { return .Some(cs[at].node) }
             return .None
         }

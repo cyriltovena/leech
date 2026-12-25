@@ -41,6 +41,28 @@ pub const MODES: u64 = 3
     stir: f32 = 0.0
     /// Horizontal position of the last impulse, as a fraction of the width.
     contact: f32 = 0.5
+    /// Glass color and the fading pointer reflection on a dry tile.
+    tint: u32 = GLASS
+    contact_y: f32 = 0.5
+    light: f32 = 0.0
+}
+
+priv const GLASS: u32 = 0x392e35
+
+/// Color is only a display hint. The extension never determines cleanup eligibility.
+fn file_tint(name: str) -> u32 {
+    let i = name.len()
+    while i > 0 && name.byte(i - 1) != '.' { i -= 1 }
+    if i <= 1 || i == name.len() { return GLASS }
+    let ext = std.text.ascii_lower_str(name[i..name.len()].clone())
+    match ext {
+        "mov" | "mp4" | "m4v" | "mkv" | "avi" | "webm" => 0x45223b
+        "jpg" | "jpeg" | "heic" | "png" | "gif" | "webp" | "svg" | "raw" | "dng" | "tif" | "tiff" | "psd" => 0x583039
+        "mp3" | "m4a" | "wav" | "flac" | "ogg" | "aac" | "aiff" => 0x403353
+        "zip" | "tar" | "gz" | "xz" | "bz2" | "zst" | "7z" | "rar" | "dmg" | "iso" => 0x5e4432
+        "pdf" | "txt" | "md" | "rtf" | "doc" | "docx" | "pages" | "xlsx" | "pptx" => 0x514042
+        _ => GLASS
+    }
 }
 
 @derive(Copy) priv struct Part { node: u32, bytes: u64 }
@@ -209,7 +231,11 @@ pub fn Cell.flow(mut c: Cell, dt: f32) -> bool {
     c.speed += pull * dt
     c.level += c.speed * dt
     if (c.goal - c.level).abs() < 0.0008 && c.speed.abs() < 0.003 { c.level = c.goal; c.speed = 0.0 } else { moving = true }
-    if c.level <= 0.0 && !moving { return false }
+    if c.level <= 0.0 && !moving {
+        c.light = std.num.max(0.0, c.light - dt * 2.4)
+        return c.light > 0.0
+    }
+    c.light = 0.0
     let deep = c.depth_now()
     for n in 0..MODES {
         let rate2 = c.rate2(n, deep)

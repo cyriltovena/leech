@@ -1,7 +1,7 @@
 /// The tree of a disk with its bloat marked, complete or still growing.
 namespace leech
 
-@derive(Copy) pub struct FolderId { device: u64 = 0, ino: u64 = 0, seconds: u32 = 0, nanos: u32 = 0 }
+@derive(Copy) pub struct EntryId { device: u64 = 0, ino: u64 = 0, seconds: u32 = 0, nanos: u32 = 0 }
 
 @derive(Copy) pub struct Node {
     /// Bytes in and below the node.
@@ -18,6 +18,9 @@ namespace leech
     role: u8 = UNSEEN
     dir: bool = false
     incomplete: bool = false
+    protected: bool = false
+    files: u32 = 0
+    contains_managed: bool = false
 }
 
 // What a node is to the bloat rules.
@@ -26,16 +29,19 @@ priv const PROJECT: u8 = 1
 priv const SYSTEM: u8 = 2
 priv const BLOAT: u8 = 3
 priv const INSIDE: u8 = 4
+priv const MANAGED_DATA: u8 = 5
 
-/// One folder that can go.
+/// One folder worth inspecting. Some require the owning tool for cleanup.
 @derive(Copy) pub struct Item {
-    identity: FolderId = FolderId {}
+    identity: EntryId = EntryId {}
     node: u32
     kind: Kind
+    configured: bool = false
     /// Unix seconds of the last change to the project around it, or to the folder itself if that is later.
     touched: u32 = 0
     gone: bool = false
     matched: bool = false
+    inspect_only: bool = false
 }
 
 @derive(Copy) pub struct Sum { bytes: u64 = 0, count: u64 = 0 }
@@ -53,6 +59,11 @@ pub struct Disk {
     owner: std.Map<u32, u32> = std.Map.new()
     /// Folders that arrived before their parent.
     late: Vec<Batch> = []
+    /// Keep identities outside the compact node array.
+    folder_ids: std.Map<u32, EntryId> = std.Map.new()
+    file_ids: std.Map<u32, EntryId> = std.Map.new()
+    cargo_targets: Vec<(u32,str)> = []
+    cache_tags: std.Set<u32> = std.Set.new()
     counted: std.Set<u64> = std.Set.new()
     sums: [Sum; 15] = [Sum {}; 15]
     files: u64 = 0
@@ -70,6 +81,8 @@ pub fn Disk.new(root: str, now: u32) -> Disk {
 
 /// Adds one batch to the tree and to every total above it.
 pub fn Disk.merge(mut d: Disk, move b: Batch) {
+    for (node, identity) in b.file_ids { d.file_ids.insert(node, identity) }
+    for (project, path) in b.cargo_targets { d.cargo_targets.push((project, path.clone())) }
     d.late.push(move b)
     // A folder can arrive before its parent. It then waits for a later batch.
     let left = d.late.len()
@@ -105,11 +118,31 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
         }
     }
     if l.denied { d.denied += 1 }
-    if i == 0 && std.os.target_os() == 2 && (l.denied || l.skipped || (l.marks & BARE) == BARE) {
+    // An opaque child makes its ancestors incomplete, not its fully scanned siblings.
+    if i == 0 && std.os.target_os() == 2 && (l.denied || (l.marks & BARE) == BARE) {
         d.nodes[0].role = SYSTEM
     }
-    if i != 0 { d.judge(l.id, l.identity) }
+    if l.cleanup == CLEANUP_MANAGED || l.cleanup == CLEANUP_PROTECTED {
+        // A generic cache may enclose a custom manager root. Do not offer the parent in
+        // place of the protected folder, even when it was discovered in an earlier batch.
+        let at = i
+        while !d.nodes[at].contains_managed {
+            d.nodes[at].contains_managed = true
+            if at == 0 { break }
+            at = d.nodes[at].parent.to_u64()
+        }
+    }
+    if l.cleanup != CLEANUP_NORMAL || d.nodes[i].role == MANAGED_DATA {
+        d.nodes[i].role = MANAGED_DATA
+        if l.cleanup == CLEANUP_MANAGED { d.items.push(Item { node: l.id, kind: .Packages, inspect_only: true }) }
+    } else if i != 0 { d.judge(l.id, l.identity) }
     let role = d.nodes[i].role
+    if l.cache_tag && role == BLOAT && d.items[d.items.len() - 1].kind == .Caches { let _ = d.cache_tags.insert(l.id) }
+    d.nodes[i].files = l.files
+    d.nodes[i].protected = d.nodes[i].protected || l.protected || role != PROJECT || (d.nodes[i].marks & GIT) != 0
+    if std.os.target_os() == 1 && i != 0 && !d.nodes[i].protected && l.identity.ino != 0 {
+        d.folder_ids.insert(l.id, l.identity)
+    }
     let inside = role == BLOAT || role == INSIDE
     let sum = l.loose
     for k in l.kids_at.to_u64()..l.kids_end.to_u64() {
@@ -134,7 +167,7 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
 }
 
 /// Decides what a folder is, now that the names in it are known.
-priv fn Disk.judge(mut d: Disk, node: u32, identity: FolderId) {
+priv fn Disk.judge(mut d: Disk, node: u32, identity: EntryId) {
     let i = node.to_u64()
     if d.nodes[i].role == INSIDE { return }
     // Git metadata is never a project directory to clean inside.
@@ -144,6 +177,7 @@ priv fn Disk.judge(mut d: Disk, node: u32, identity: FolderId) {
     let p = d.nodes[i].parent
     let project = d.nodes[p.to_u64()].role == PROJECT
     let name = d.name(node)
+    if std.os.target_os() == 1 && project && protected_folder(std.text.ascii_lower_str(name)) { d.nodes[i].protected = true }
     let grand = if p == 0 { "" } else { d.name(d.nodes[p.to_u64()].parent) }
     if classify(name, d.name(p), grand, d.nodes[i].marks, d.nodes[p.to_u64()].marks, project) is .Some(kind) {
         d.nodes[i].role = BLOAT
@@ -182,18 +216,27 @@ pub fn Disk.finish(mut d: Disk) {
     let n = d.nodes.len()
     for k in 1..n {
         let i = n - k
-        if d.nodes[i].role == BLOAT || d.nodes[i].role == UNSEEN { continue }
+        let role = d.nodes[i].role
+        if role == UNSEEN { continue }
         let p = d.nodes[i].parent.to_u64()
+        if d.nodes[i].dir {
+            d.nodes[p].files += d.nodes[i].files
+            if d.nodes[i].protected { d.nodes[p].protected = true }
+        }
+        if role == BLOAT { continue }
+        if role == MANAGED_DATA && d.nodes[p].role != MANAGED_DATA { continue }
         // Propagate checkout markers only inside the enclosing cache.
         if (d.nodes[p].role == INSIDE || d.nodes[p].role == BLOAT) && (d.nodes[i].marks & GIT) != 0 {
             d.nodes[p].marks = d.nodes[p].marks | GIT
         }
         d.nodes[p].newest = std.num.max(d.nodes[p].newest, d.nodes[i].newest)
     }
-    // Protect both ordinary checkouts and linked worktrees inside caches.
+    // Protect ordinary checkouts, worktrees and managed installs inside generic caches.
+    // Leech never moves the Trash itself, so its contents must not hide its size.
     let candidates = std.mem.replace(mut d.items, [])
     for item in candidates {
-        if (d.nodes[item.node.to_u64()].marks & GIT) == 0 { d.items.push(item) }
+        let node = d.nodes[item.node.to_u64()]
+        if item.inspect_only || !item.kind.drains() || ((node.marks & GIT) == 0 && !node.contains_managed) { d.items.push(item) }
     }
     for node in d.trees { d.items.push(Item { node, kind: .Tree }) }
     for it in mut d.items {
@@ -203,9 +246,29 @@ pub fn Disk.finish(mut d: Disk) {
     if d.nodes[0].incomplete {
         let scanned = std.mem.replace(mut d.items, [])
         for item in scanned {
-            if !item.kind.drains() || !d.nodes[item.node.to_u64()].incomplete { d.items.push(item) }
+            if item.inspect_only || !item.kind.drains() || !d.nodes[item.node.to_u64()].incomplete { d.items.push(item) }
         }
     }
+    // A config may arrive after its target or come from a different project. Only
+    // rename cache items that survived the complete scan; never look up a configured path.
+    if !d.cargo_targets.is_empty() {
+        let targets: std.Set<str> = std.Set.new()
+        for (project, path) in move std.mem.replace(mut d.cargo_targets, []) {
+            if project.to_u64() >= d.nodes.len() { continue }
+            let origin = d.nodes[project.to_u64()]
+            if origin.dir && (origin.marks & CARGO) != 0 && (origin.marks & BARE) != BARE && origin.role == PROJECT && !origin.incomplete {
+                let _ = targets.insert(move path)
+            }
+        }
+        for ix in 0..d.items.len() {
+            let it = d.items[ix]
+            if it.kind == .Caches && (d.nodes[it.node.to_u64()].marks & CACHE_TAG) != 0 && d.cache_tags.contains(it.node) && targets.contains(d.path(it.node)) {
+                d.items[ix].kind = .Rust
+                d.items[ix].configured = true
+            }
+        }
+    }
+    d.cache_tags = std.Set.new()
     d.sort()
     // The scan also marked descendants inside a cache. Only its root
     // and ancestors participate in subsequent filter updates.
@@ -269,7 +332,8 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
         if (it.kind == .Tree) != f.trees || it.gone || bytes == 0 || bytes < MIN_BYTES[f.size] || it.age_days(d.now) < AGES[f.age] { continue }
         if !d.under(it.node, scope) { continue }
         if f.query != "" {
-            let path = std.text.lower("${d.below(it.node)} ${it.kind.label()}")
+            let where = if it.inspect_only { d.path(it.node) } else { d.below(it.node) }
+            let path = std.text.lower("$where ${it.kind.label()}")
             let ok = for term in terms { if term != "" && !path.contains(term) { break false } } else { true }
             if !ok { continue }
         }
@@ -280,8 +344,12 @@ pub fn Disk.measure(mut d: Disk, f: Filters, scope: u32) {
         if f.categories != 0 && !f.selected(it.kind) { continue }
         d.items[ix].matched = true
         let i = it.node.to_u64()
+        // A review-only item can be inside the Trash. Keep both items visible,
+        // but count the allocation only once in the map and overall total.
+        let added = bytes - d.nodes[i].bloat
         loop {
-            d.nodes[i].bloat += bytes
+            if d.nodes[i].bloat == d.nodes[i].bytes { break }
+            d.nodes[i].bloat += added
             if i == 0 { break }
             i = d.nodes[i].parent.to_u64()
             continue()
@@ -298,11 +366,15 @@ fn Disk.covered(d: Disk, node: u32) -> bool {
     false
 }
 
-/// Takes a folder that went to the Trash out of every total.
+/// Takes an item that went to the Trash out of every total.
 pub fn Disk.remove(mut d: Disk, node: u32) {
     let bytes = d.bytes(node)
+    if bytes == 0 { return }
+    let files = if d.is_dir(node) { d.nodes[node.to_u64()].files } else { 1u32 }
+    d.files = d.files.saturating_sub(files.to_u64())
     let i = node.to_u64()
     loop {
+        d.nodes[i].files = d.nodes[i].files.saturating_sub(files)
         d.nodes[i].bytes = d.nodes[i].bytes.saturating_sub(bytes)
         if i == 0 { break }
         i = d.nodes[i].parent.to_u64()

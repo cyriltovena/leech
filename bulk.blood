@@ -3,6 +3,7 @@ namespace leech
 /// Stable node IDs survive sorting and paging. A new search or scan drops the selection.
 struct Bulk {
     nodes: Vec<u32> = []
+    manual: bool = false
     review: bool = false
     pending: u64 = 0
     failed: u64 = 0
@@ -10,15 +11,104 @@ struct Bulk {
 }
 
 fn Disk.trash_job(d: Disk, node: u32) -> Job {
-    let identity = if d.item_at(node) is .Some(ix) { d.items[ix].identity } else { FolderId {} }
-    .Trash { node, path: d.path(node), identity }
+    let n = d.nodes[node.to_u64()]
+    let (identity, target) = if d.item_at(node) is .Some(ix) { (d.items[ix].identity, TrashTarget.Cache) }
+        else if n.dir { (d.folder_ids.get(node) ?? EntryId {}, TrashTarget.Folder { bytes: n.bytes, files: n.files }) }
+        else { (d.file_ids.get(node) ?? EntryId {}, TrashTarget.File) }
+    .Trash { node, path: d.path(node), identity, target }
 }
 
 fn Disk.can_trash(d: Disk, node: u32) -> bool {
     if std.os.target_os() == 2 { return false }
     let .Some(ix) = d.item_at(node) else { return false }
     let it = d.items[ix]
-    node != 0 && it.matched && it.kind.drains() && d.is_dir(node) && d.bloat(node) > 0
+    let folder = d.nodes[node.to_u64()]
+    node != 0 && it.matched && !it.inspect_only && it.kind.drains() && !folder.contains_managed &&
+        folder.role != MANAGED_DATA && !folder.incomplete && folder.dir && d.bloat(node) > 0
+}
+
+fn protected_folder(name: str) -> bool {
+    name == "library" || name == "system" || name == "applications" || name.ends_with(".app") ||
+        name.ends_with(".photoslibrary") || name.ends_with(".bundle") || name.ends_with(".framework")
+}
+
+/// Manual cleanup never makes a folder a suggested cleanup candidate.
+fn personal_name(path: str, home: str) -> bool {
+    if home == "/" || !home.starts_with("/") || !path.starts_with("$home/") { return false }
+    if path.contains("�") || path.contains("\n") || path.contains("\r") { return false }
+    let relative = std.text.ascii_lower_str(path[home.len()..path.len()].clone())
+    if relative.contains("/.") || relative.contains("//") { return false }
+    for name in relative.split("/") {
+        if protected_folder(name) { return false }
+    }
+    match relative {
+        "/downloads" | "/desktop" | "/documents" | "/movies" | "/music" | "/pictures" | "/public" | "/sites" => false
+        _ => true
+    }
+}
+
+fn App.can_select_item(a: App, node: u32) -> bool {
+    if std.os.target_os() != 1 || a.filters.trees || a.matches_only || a.reading || a.busy { return false }
+    let d: view Disk = a.disk
+    if node == 0 || node == a.focus || d.bytes(node) == 0 || !d.under(node, a.focus) { return false }
+    if d.is_dir(node) {
+        let n = d.nodes[node.to_u64()]
+        if n.incomplete || n.protected || d.folder_ids.get_view(node).is_none() { return false }
+    } else if d.file_ids.get_view(node).is_none() || d.bytes(node) < BIG_FILE { return false }
+    let path = d.path(node)
+    let data = "/System/Volumes/Data"
+    let target = if path.starts_with("$data/") { path[data.len()..path.len()].clone() } else { move path }
+    if !personal_name(target, a.home) { return false }
+    let at = d.parent(node)
+    loop {
+        let folder = d.nodes[at.to_u64()]
+        if folder.role != PROJECT || (folder.marks & GIT) != 0 || folder.bytes == 0 { return false }
+        if at == 0 { break }
+        at = folder.parent
+    }
+    true
+}
+
+fn App.selecting_items(a: App) -> bool { a.bulk.manual && !a.bulk.nodes.is_empty() }
+
+fn App.toggle_item(mut a: App, node: u32) {
+    if a.bulk.review || a.busy || a.reading { return }
+    if !a.selecting_items() {
+        if a.picked != Option.Some(node) || !a.can_select_item(node) { return }
+        a.picked = .None
+        a.bulk = Bulk { manual: true }
+    }
+    for other in a.bulk.nodes {
+        if node != other && (a.disk.under(node, other) || a.disk.under(other, node)) {
+            a.note = "Select the folder or its contents."
+            return
+        }
+    }
+    a.toggle_selection(node)
+}
+
+fn App.can_review(a: App) -> bool {
+    if a.busy || a.reading { return false }
+    if a.bulk.nodes.is_empty() {
+        let .Some(n) = a.picked else { return false }
+        return a.can_select_item(n) || a.disk.can_trash(n)
+    }
+    for n in a.bulk.nodes {
+        if a.selecting_items() {
+            if !a.can_select_item(n) && !a.disk.can_trash(n) { return false }
+        } else if !a.disk.can_trash(n) { return false }
+    }
+    true
+}
+
+fn App.review_selection(mut a: App) {
+    if !a.can_review() { return }
+    if a.picked is .Some(n) {
+        a.bulk = Bulk { manual: true, nodes: [n] }
+        a.picked = .None
+    }
+    a.armed = false
+    a.bulk.review = true
 }
 
 fn App.bulk_size(a: App) -> u64 {
@@ -29,24 +119,30 @@ fn App.bulk_size(a: App) -> u64 {
 
 fn App.toggle_folder(mut a: App, node: u32) {
     if a.busy || a.reading || a.picked.is_some() || !a.disk.can_trash(node) { return }
+    a.toggle_selection(node)
+}
+
+priv fn App.toggle_selection(mut a: App, node: u32) {
     a.armed = false
     a.note = ""
     a.bulk.review = false
     for i in 0..a.bulk.nodes.len() {
-        if a.bulk.nodes[i] == node { let _ = a.bulk.nodes.try_remove(i); return }
+        if a.bulk.nodes[i] == node {
+            let _ = a.bulk.nodes.try_remove(i)
+            if a.bulk.nodes.is_empty() { a.bulk = Bulk {} }
+            return
+        }
     }
     a.bulk.nodes.push(node)
 }
 
-fn App.move_folders(mut a: App) {
+fn App.move_selection(mut a: App) {
     if a.busy || a.reading || !a.bulk.review || a.bulk.nodes.is_empty() { return }
     // Validate the entire selection before queueing the first move.
-    for node in a.bulk.nodes {
-        if !a.disk.can_trash(node) {
-            a.bulk = Bulk {}
-            a.note = "Selection changed. Review the folders again."
-            return
-        }
+    if !a.can_review() {
+        a.bulk = Bulk {}
+        a.note = "Selection changed. Review the paths again."
+        return
     }
     a.busy = true
     a.bulk.pending = a.bulk.nodes.len()
@@ -55,9 +151,9 @@ fn App.move_folders(mut a: App) {
     for node in a.bulk.nodes { a.jobs.push(a.disk.trash_job(node)) }
 }
 
-/// The worker sends one result per folder. Leave failures on disk and update the
+/// The worker sends one result per item. Leave failures on disk and update the
 /// map once, after all replies arrive, including when only some moves succeed.
-fn App.folder_done(mut a: App, node: u32, problem: str) {
+fn App.move_done(mut a: App, node: u32, problem: str) {
     if problem == "" {
         a.bulk.moved += a.disk.bytes(node)
         a.disk.remove(node)
@@ -67,7 +163,10 @@ fn App.folder_done(mut a: App, node: u32, problem: str) {
     a.busy = false
     let bytes = a.bulk.moved
     let failed = a.bulk.failed
+    let manual = a.selecting_items()
     a.bulk = Bulk {}
     a.note = if failed == 0 { "${size_text(bytes)} moved to Trash." } else { "${size_text(bytes)} moved · $failed failed." }
     a.after_trash(bytes)
+    // Remove child tiles immediately when a whole personal folder disappears.
+    if manual && bytes > 0 && a.ebb > 0.0 { a.ebb = 0.0; a.lay_out(true) }
 }

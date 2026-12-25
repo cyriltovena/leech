@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leech — A native disk explorer for Mac</title>
+  <meta name="description" content="See what fills your Mac. Explore a sample disk map, trace large files in 3D and find build output and caches with Leech, an open-source disk explorer written with Blood.">
+  <meta name="theme-color" content="#0c090a">
+  <link rel="icon" href="leech.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="map.js"></script>
+</head>
+<body id="top">
+  <svg width="0" height="0" class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 7V5a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M2 9h20"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5Z M14 3v6h5"/></symbol>
+    <symbol id="disk" viewBox="0 0 24 24"><rect x="2" y="13" width="20" height="7" rx="2"/><path d="M2 15 5 5q0-1 2-1h10q2 0 2 1l3 10M6 16.5h2"/></symbol>
+    <symbol id="hand" viewBox="0 0 24 24"><path d="m4 3 7 18 2-8 8-2Z"/></symbol>
+  </svg>
+  <header class="wrap">
+    <a class="brand" href="#top"><img src="leech.svg" width="50" height="50" alt="">Leech</a>
+    <nav aria-label="Main">
+      <a href="#demo">Try the map</a>
+      <a href="#mac">On Mac</a>
+      <a href="#platforms">Platforms</a>
+      <a class="source" href="https://github.com/cyriltovena/leech">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <section class="hero">
+      <div class="intro">
+        <p class="eyebrow">Native disk explorer for Mac</p>
+        <h1>What’s eating<br><em>your disk?</em></h1>
+        <p class="lead">Leech maps your disk as it scans. Follow the biggest folders, spot old build files and decide what to keep.</p>
+        <div class="install">
+          <button type="button" id="brew" aria-label="Copy Homebrew command" aria-describedby="command">
+            <code id="command">brew install cyriltovena/tap/leech</code>
+            <span><svg aria-hidden="true"><use href="#copy"/></svg></span>
+          </button>
+          <span id="feedback" role="status"></span>
+        </div>
+        <p class="requirements">Intel and Apple silicon &nbsp;·&nbsp; macOS 15+ &nbsp;·&nbsp; <a href="https://github.com/cyriltovena/leech#install-with-homebrew">Install guide <svg aria-hidden="true"><use href="#arrow"/></svg></a></p>
+      </div>
+      <section id="demo" aria-label="Interactive sample disk map">
+        <div class="titlebar">
+          <span class="lights" aria-hidden="true"></span>
+          <span class="title">Leech</span>
+          <span class="badge">Sample disk</span>
+        </div>
+        <div class="toolbar">
+          <button id="up" type="button" aria-label="Back to parent folder" disabled><svg aria-hidden="true"><use href="#back"/></svg></button>
+          <svg aria-hidden="true"><use href="#disk"/></svg>
+          <div id="path"></div>
+          <span id="total"></span>
+        </div>
+        <div id="map" role="group" aria-label="Disk contents"></div>
+        <div class="hint"><svg aria-hidden="true"><use href="#hand"/></svg><span id="detail" role="status"></span></div>
+        <noscript>Enable JavaScript to explore this fictional disk.</noscript>
+      </section>
+    </section>
+    <section id="mac">
+      <div>
+        <p class="eyebrow">Inside Leech &nbsp;/&nbsp; macOS</p>
+        <h2>Follow the <em>trail.</em></h2>
+        <p>Trace a large file through its parent folders in 3D. Turn the map to see each layer, then reveal the file in Finder.</p>
+        <p>Red highlights folders to review, from package caches to local models. Filter by size or age and check each path before you move anything to the Trash.</p>
+        <a class="link" href="https://github.com/cyriltovena/leech#explore-your-disk">Explore the controls <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <figure>
+        <a href="trace.png" aria-label="Open full-size Leech screenshot"><img src="trace.png" alt="The native Mac app traces node_modules through Orchard and Projects to the Studio folder." loading="lazy" width="1728" height="1080"></a>
+        <figcaption>Leech on macOS &nbsp; / &nbsp; 3D view with Metal</figcaption>
+      </figure>
+    </section>
+    <section id="platforms">
+      <p class="eyebrow">Other platforms</p>
+      <div>
+        <h3><a href="https://github.com/cyriltovena/leech#linux-with-nix">Linux <svg aria-hidden="true"><use href="#arrow"/></svg></a></h3>
+        <p>Run with Nix on Wayland or X11. The flat map uses Vulkan. Open folders and move reviewed items to the Trash with GIO.</p>
+      </div>
+      <div>
+        <h3><a href="https://github.com/cyriltovena/leech#windows-preview">Windows preview <svg aria-hidden="true"><use href="#arrow"/></svg></a></h3>
+        <p>Windows 10 or 11 with x86-64-v3. The read-only Direct3D 12 map shows logical file sizes. Inspect files in Explorer.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="leech.svg" width="38" height="38" alt="">Leech</a>
+    <span>Written with <a class="link" href="https://github.com/anomalyco/blood">Blood</a></span>
+    <a href="https://github.com/cyriltovena/leech">Source on GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+</body>
+</html>

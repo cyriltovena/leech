@@ -1,0 +1,400 @@
+Custom Direct3D 12 quad materials for the Windows host of Blood UI.
+Based on Blood UI f3fc22cb0beab5bef698feaf274a7d472deb61af (v0.0.23).
+MIT; see tools/blood-ui.LICENSE for the Blood UI copyright and permission notice.
+tools/windows.ps1 applies it to the sources that Blood stages for the Windows link.
+
+diff --git a/win/d3d12_win.c b/win/d3d12_win.c
+index ec1180492..5ef5fa9d7 100644
+--- a/win/d3d12_win.c
++++ b/win/d3d12_win.c
+@@ -7,6 +7,9 @@
+ // - Triple-buffered persistently mapped UPLOAD ring, 6 fixed instanced PSOs
+ //   (quad, vibrancy, tri, glyph, stroke, image) from offline-compiled signed DXIL bytecode
+ //   (0.0 ms runtime HLSL compile, 0 external DLLs).
++// - Up to UI_MAX_MATERIALS custom quad materials per window: HLSL fragment shaders compiled at
++//   runtime after materials.hlsl by the system's d3dcompiler_47.dll, selected like Metal's by
++//   QuadInst.kind == UI_QUAD_MATERIAL_BASE + slot.
+ // - Odd-width BGRA readback respecting D3D12_TEXTURE_DATA_PITCH_ALIGNMENT (256), compressed
+ //   PNG export, swapchain hooks (DirectComposition + HWND), and DXGI_ERROR_DEVICE_REMOVED recovery.
+ #ifndef WIN32_LEAN_AND_MEAN
+@@ -30,6 +33,7 @@
+ 
+ #include <windows.h>
+ #include <d3d12.h>
++#include <d3dcompiler.h>
+ #include <dxgi1_6.h>
+ #include <math.h>
+ #include <stdio.h>
+@@ -68,6 +72,21 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
+ // 1280 = lcm(256, 80, 64, 32, 16), so every CBV address and StructuredBuffer FirstElement is exact.
+ #define RING_ALIGN         1280uLL
+ 
++// Custom material slots, as on macOS (mac/ui_abi.h).
++#ifndef UI_QUAD_MATERIAL_BASE
++#define UI_QUAD_MATERIAL_BASE 64u
++#endif
++#ifndef UI_MAX_MATERIALS
++#define UI_MAX_MATERIALS 8u
++#endif
++#define UI_MATERIAL_SRC_MAX (8u << 20)
++
++// The built-in vertex shader, buffers and helpers. A material compiles after them, so its
++// fragment shader can use QuadInst, QuadVOut, clip_coverage and the others.
++static const char ui_hlsl_source[] = {
++#embed "materials.hlsl"
++};
++
+ #define COM_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
+ 
+ static uint64_t align_up(uint64_t v, uint64_t a) {
+@@ -530,6 +549,11 @@ struct UiGpu {
+     ImageInst                  *imgs;
+     uint32_t                    prev_clip_count;
+     uint32_t                    icon_run_prefix;
++
++    // Custom quad materials: compiled bytecode outlives a device, the PSO is rebuilt per device.
++    ID3DBlob                   *mat_vs;
++    ID3DBlob                   *mat_ps[UI_MAX_MATERIALS];
++    ID3D12PipelineState        *mat_pso[UI_MAX_MATERIALS];
+ };
+ 
+ static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu(UiGpu *g, uint32_t slot) {
+@@ -938,6 +962,7 @@ static void release_gpu_objects(UiGpu *g, bool skip_wait) {
+     COM_RELEASE(g->fence);
+     COM_RELEASE(g->rtv_heap);
+     COM_RELEASE(g->srv_heap);
++    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) COM_RELEASE(g->mat_pso[i]);
+ }
+ 
+ static bool create_gpu_objects(UiGpu *g) {
+@@ -1053,6 +1078,8 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+ void ui_gpu_destroy(UiGpu *g) {
+     if (!g) return;
+     release_gpu_objects(g, false);
++    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) COM_RELEASE(g->mat_ps[i]);
++    COM_RELEASE(g->mat_vs);
+     if (g->shared) {
+         shared_release(g->shared, g->surf.prefer_warp);
+         g->shared = NULL;
+@@ -1152,6 +1179,13 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
+     g->next_recover_us = 0uLL;
+     g->healthy_presents = 0u;
+     ui_text_mark_all_dirty(g->text);
++    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) {
++        if (g->mat_vs && g->mat_ps[i]) {
++            g->mat_pso[i] = make_pso(g->shared->device, g->shared->root_sig,
++                ID3D10Blob_GetBufferPointer(g->mat_vs), ID3D10Blob_GetBufferSize(g->mat_vs),
++                ID3D10Blob_GetBufferPointer(g->mat_ps[i]), ID3D10Blob_GetBufferSize(g->mat_ps[i]), false);
++        }
++    }
+     return true;
+ }
+ 
+@@ -1184,13 +1218,24 @@ static void set_draw_cb(ID3D12GraphicsCommandList *cmd, uint32_t base_inst, uint
+     ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 4u, vals, 0u);
+ }
+ 
++// The pipeline of one quad: vibrancy, a registered material, or the built-in quad shader. A
++// material kind without a compiled pipeline draws with the built-in one, as on macOS.
++static ID3D12PipelineState *quad_pso_for(UiGpu *g, uint32_t kind) {
++    if (kind == 1u) return g->shared->vibrancy_pso;
++    if (kind > UI_QUAD_MATERIAL_BASE && kind <= UI_QUAD_MATERIAL_BASE + UI_MAX_MATERIALS) {
++        ID3D12PipelineState *m = g->mat_pso[kind - UI_QUAD_MATERIAL_BASE - 1u];
++        if (m) return m;
++    }
++    return g->shared->quad_pso;
++}
++
+ static void draw_quads(UiGpu *g, ID3D12GraphicsCommandList *cmd, uint32_t first, uint32_t count, uint32_t clip_cnt) {
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+-        bool is_vib = (g->quads[i].kind == 1u);
++        ID3D12PipelineState *pso = quad_pso_for(g, g->quads[i].kind);
+         uint32_t j = i + 1u;
+-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
+-        ID3D12GraphicsCommandList_SetPipelineState(cmd, is_vib ? g->shared->vibrancy_pso : g->shared->quad_pso);
++        while (j < end && quad_pso_for(g, g->quads[j].kind) == pso) j++;
++        ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
+         set_draw_cb(cmd, i, clip_cnt, 0u);
+         ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, j - i, 0u, i);
+         i = j;
+@@ -1737,6 +1782,88 @@ uint64_t ui_gpu_render(
+ // -----------------------------------------------------------------------------
+ // Faces, Uploaded Images & External Textures
+ // -----------------------------------------------------------------------------
++// d3dcompiler_47.dll ships with Windows 10 and 11. Loaded from System32 on first use only, so a
++// program without materials loads no compiler.
++static pD3DCompile load_d3dcompile(void) {
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    static pD3DCompile fn = NULL;
++    BOOL pending = FALSE;
++    if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) {
++        HMODULE lib = LoadLibraryExW(L"d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
++        if (lib) fn = (pD3DCompile)(void *)GetProcAddress(lib, "D3DCompile");
++        InitOnceComplete(&once, 0, NULL);
++    }
++    return fn;
++}
++
++static ID3DBlob *compile_hlsl(pD3DCompile compile, const char *src, size_t len, const char *entry, const char *target, char *err_buf, size_t err_cap) {
++    ID3DBlob *code = NULL, *err = NULL;
++    HRESULT hr = compile(src, len, "material.hlsl", NULL, NULL, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &code, &err);
++    if (FAILED(hr) || !code) {
++        const char *msg = err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "HLSL compile failed";
++        if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "%s", msg);
++        fprintf(stderr, "ui d3d12: material %s: %s\n", entry, msg);
++        COM_RELEASE(err);
++        COM_RELEASE(code);
++        return NULL;
++    }
++    COM_RELEASE(err);
++    return code;
++}
++
++bool ui_gpu_register_material(
++    UiGpu *g, uint32_t slot,
++    const char *hlsl_src, size_t hlsl_len,
++    const char *fn_name, size_t fn_len,
++    char *err_buf, size_t err_cap
++) {
++    if (err_buf && err_cap > 0u) err_buf[0] = '\0';
++    if (!g || !g->shared || slot == 0u || slot > UI_MAX_MATERIALS) return false;
++    uint32_t ix = slot - 1u;
++    if (!hlsl_src || hlsl_len == 0u) {
++        COM_RELEASE(g->mat_pso[ix]);
++        COM_RELEASE(g->mat_ps[ix]);
++        return true;
++    }
++    if (hlsl_len > UI_MATERIAL_SRC_MAX || !fn_name || fn_len == 0u || fn_len > 1024u) return false;
++    pD3DCompile compile = load_d3dcompile();
++    if (!compile) {
++        if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "d3dcompiler_47.dll is unavailable");
++        return false;
++    }
++    char entry[1025];
++    memcpy(entry, fn_name, fn_len);
++    entry[fn_len] = '\0';
++    size_t base_len = sizeof(ui_hlsl_source);
++    // The built-in vertex shader, compiled from the same source so the formats match.
++    if (!g->mat_vs) {
++        g->mat_vs = compile_hlsl(compile, ui_hlsl_source, base_len, "quad_vs", "vs_5_0", err_buf, err_cap);
++        if (!g->mat_vs) return false;
++    }
++    char *joined = malloc(base_len + 1u + hlsl_len);
++    if (!joined) return false;
++    memcpy(joined, ui_hlsl_source, base_len);
++    joined[base_len] = '\n';
++    memcpy(joined + base_len + 1u, hlsl_src, hlsl_len);
++    ID3DBlob *ps = compile_hlsl(compile, joined, base_len + 1u + hlsl_len, entry, "ps_5_0", err_buf, err_cap);
++    free(joined);
++    if (!ps) return false;
++    ID3D12PipelineState *pso = make_pso(g->shared->device, g->shared->root_sig,
++        ID3D10Blob_GetBufferPointer(g->mat_vs), ID3D10Blob_GetBufferSize(g->mat_vs),
++        ID3D10Blob_GetBufferPointer(ps), ID3D10Blob_GetBufferSize(ps), false);
++    if (!pso) {
++        COM_RELEASE(ps);
++        return false;
++    }
++    // A frame in flight may still use the old pipeline.
++    if (g->mat_pso[ix]) wait_gpu_idle(g);
++    COM_RELEASE(g->mat_pso[ix]);
++    COM_RELEASE(g->mat_ps[ix]);
++    g->mat_pso[ix] = pso;
++    g->mat_ps[ix] = ps;
++    return true;
++}
++
+ bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
+     return g ? ui_text_register_face(g->text, face, spec, spec_len, weight) : false;
+ }
+diff --git a/win/materials.hlsl b/win/materials.hlsl
+new file mode 100644
+index 000000000..1077f15e7
+--- /dev/null
++++ b/win/materials.hlsl
+@@ -0,0 +1,146 @@
++// The part of shaders.hlsl that custom quad materials use: the quad buffers, the vertex shader
++// and the clip, corner and dither helpers. Compiled at runtime in front of a material's source.
++
++struct QuadInst {
++    float4 rect;
++    float4 clip;
++    uint   kind;
++    uint   flags;
++    uint2  radii;
++    uint2  border;
++    uint2  fill;
++    uint2  second_ink;
++    uint2  shadow;
++};
++
++struct ClipRect {
++    float4 rect;
++    float4 radii;
++};
++
++cbuffer FrameCB : register(b0) {
++    float2 viewport_pt;
++    float  scale;
++    uint   frame_ix;
++};
++
++cbuffer DrawCB : register(b1) {
++    uint base_instance;
++    uint clip_count;
++    uint image_flags;
++    uint draw_pad;
++};
++
++StructuredBuffer<QuadInst> quads : register(t0);
++StructuredBuffer<ClipRect> clips : register(t3);
++
++float4 unpack_f16x4(uint2 v) {
++    return float4(
++        f16tof32(v.x & 0xFFFFu), f16tof32(v.x >> 16),
++        f16tof32(v.y & 0xFFFFu), f16tof32(v.y >> 16)
++    );
++}
++
++float4 to_ndc(float2 pt) {
++    float2 vp = max(viewport_pt, float2(1.0, 1.0));
++    return float4((pt.x / vp.x) * 2.0 - 1.0, 1.0 - (pt.y / vp.y) * 2.0, 0.0, 1.0);
++}
++
++// Per-instance scissor clip in points: all-zero is none, and one with no area hides the instance.
++bool clipped(float4 c, float2 pt) {
++    if (all(c == float4(0.0, 0.0, 0.0, 0.0))) {
++        return false;
++    }
++    return !(c.z > 0.0) || !(c.w > 0.0) ||
++           pt.x < c.x || pt.x > c.x + c.z ||
++           pt.y < c.y || pt.y > c.y + c.w;
++}
++
++// Exact 4-corner CSG intersection clip coverage in [0, 1].
++// All-zero rect is unclipped (1.0); max(radii) <= 0.01 keeps the exact AABB fast path (0 or 1).
++// Inherited radii are never shrunk to the sub-rect, avoiding bleed on short lines/nested clips
++// and eliminating midline discontinuities when r_i > min(w, h) * 0.5.
++float clip_coverage(ClipRect cr, float2 pt, float aa) {
++    float4 c = cr.rect;
++    if (all(c == float4(0.0, 0.0, 0.0, 0.0))) { return 1.0; }
++    float x0 = c.x, y0 = c.y, x1 = c.x + c.z, y1 = c.y + c.w;
++    if (!(c.z > 0.0 && c.w > 0.0 && c.z < 1e9 && c.w < 1e9) ||
++        !(pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1)) {
++        return 0.0;
++    }
++    float tl = (cr.radii.x > 0.01 && cr.radii.x < 1e9) ? cr.radii.x : 0.0;
++    float tr = (cr.radii.y > 0.01 && cr.radii.y < 1e9) ? cr.radii.y : 0.0;
++    float br = (cr.radii.z > 0.01 && cr.radii.z < 1e9) ? cr.radii.z : 0.0;
++    float bl = (cr.radii.w > 0.01 && cr.radii.w < 1e9) ? cr.radii.w : 0.0;
++    float max_r = max(max(tl, tr), max(br, bl));
++    if (max_r <= 0.01) { return 1.0; }
++    float2 qbox = float2(max(x0 - pt.x, pt.x - x1), max(y0 - pt.y, pt.y - y1));
++    float d = length(max(qbox, float2(0.0, 0.0))) + min(max(qbox.x, qbox.y), 0.0);
++    if (tl > 0.0 && pt.x < x0 + tl && pt.y < y0 + tl) { d = max(d, length(pt - float2(x0 + tl, y0 + tl)) - tl); }
++    if (tr > 0.0 && pt.x > x1 - tr && pt.y < y0 + tr) { d = max(d, length(pt - float2(x1 - tr, y0 + tr)) - tr); }
++    if (br > 0.0 && pt.x > x1 - br && pt.y > y1 - br) { d = max(d, length(pt - float2(x1 - br, y1 - br)) - br); }
++    if (bl > 0.0 && pt.x < x0 + bl && pt.y > y1 - bl) { d = max(d, length(pt - float2(x0 + bl, y1 - bl)) - bl); }
++    return saturate(0.5 - d / (2.0 * aa));
++}
++
++// Continuous Apple-style squircle SDF: gentle p=2.7 superellipse for cards/panes, blending
++// smoothly to a true circular arc (p=2.0) by rad >= 0.95 * min_half so pills/switches stay round.
++float sdf_rrect(float2 p, float2 half_size, float r, bool squircle) {
++    float min_half = min(half_size.x, half_size.y);
++    float rad = min(r, min_half);
++    float2 q = abs(p) - (half_size - float2(rad, rad));
++    float2 qp = max(q, float2(0.0, 0.0));
++    float outer;
++    if (squircle && rad > 1.5 && rad < min_half * 0.95 && qp.x > 0.0 && qp.y > 0.0) {
++        float ratio = rad / max(min_half, 1e-4);
++        float exp_p = lerp(2.7, 2.0, smoothstep(0.55, 0.95, ratio));
++        float2 n = qp / rad;
++        outer = pow(pow(max(n.x, 0.0), exp_p) + pow(max(n.y, 0.0), exp_p), 1.0 / exp_p) * rad;
++    } else {
++        outer = length(qp);
++    }
++    return outer + min(max(q.x, q.y), 0.0) - rad;
++}
++
++// Jimenez interleaved gradient noise (sub-LSB triangular dither against 8-bit banding).
++float ign_dither(float2 pixel_pos) {
++    float n = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715))));
++    return (n - 0.5) / 255.0;
++}
++
++// Scale linear-space IGN dither by the local inverse sRGB OETF derivative (dL/dE) so noise
++// stays within +-0.5 sRGB LSB across the ramp instead of amplifying by 12.92x near black.
++float3 ign_dither_srgb(float2 pixel_pos, float4 premul) {
++    float d = ign_dither(pixel_pos);
++    float3 unpre = premul.rgb / max(premul.a, 1e-6);
++    float3 slope = clamp(2.27488 * pow(max(unpre, float3(0.0031308, 0.0031308, 0.0031308)), float3(7.0 / 12.0, 7.0 / 12.0, 7.0 / 12.0)),
++                         float3(1.0 / 12.92, 1.0 / 12.92, 1.0 / 12.92), float3(1.0, 1.0, 1.0));
++    return max(premul.rgb + d * slope * premul.a, float3(0.0, 0.0, 0.0));
++}
++
++// Corner vid of the two triangles (0,0) (1,0) (0,1) and (1,0) (1,1) (0,1) covering a unit square.
++float2 unit_quad(uint vid) {
++    return float2((float)((0x1Au >> vid) & 1u), (float)((0x34u >> vid) & 1u));
++}
++
++struct QuadVOut {
++    float4 pos : SV_Position;
++    float2 pt  : TEXCOORD0;
++    nointerpolation uint iid : TEXCOORD1;
++};
++
++QuadVOut quad_vs(uint vid : SV_VertexID, uint inst_id : SV_InstanceID) {
++    uint iid = base_instance + inst_id;
++    QuadInst q = quads[iid];
++    float4 sh = unpack_f16x4(q.shadow);
++    // Only a plain rect casts a shadow: a glass quad keeps its rim light in the shadow lanes.
++    float pad = (q.kind == 0u && sh.x > 0.01 && sh.w > 0.001) ? (sh.x * 2.4 + abs(sh.y) + 2.0) : 1.5;
++    float2 lo = q.rect.xy - float2(pad, pad);
++    float2 hi = q.rect.xy + q.rect.zw + float2(pad, pad);
++    float2 o = unit_quad(vid);
++    QuadVOut outv;
++    outv.pt = lerp(lo, hi, o);
++    outv.pos = to_ndc(outv.pt);
++    outv.iid = iid;
++    return outv;
++}
+diff --git a/win/shell_win.c b/win/shell_win.c
+index f3dea3140..01e16acce 100644
+--- a/win/shell_win.c
++++ b/win/shell_win.c
+@@ -3482,6 +3482,19 @@ uint64_t blood_ui_present_frame(
+     return us;
+ }
+ 
++// Windows counterpart of blood_mac_register_material: an HLSL material for quads of kind
++// UI_QUAD_MATERIAL_BASE + slot. Returns `slot`, or 0 when it does not compile.
++uint32_t blood_win_register_material(
++    uint64_t host, uint32_t slot,
++    const char *hlsl_src, uint64_t hlsl_len,
++    const char *fn_name, uint64_t fn_len
++) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu) return 0u;
++    if (hlsl_len > (8uLL << 20) || fn_len > 1024uLL) return 0u;
++    return ui_gpu_register_material(s->gpu, slot, hlsl_src, (size_t)hlsl_len, fn_name, (size_t)fn_len, NULL, 0u) ? slot : 0u;
++}
++
+ // 13. blood_ui_font
+ uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
+     BORROW_SHELL(s, host);
+diff --git a/win/ui_win.h b/win/ui_win.h
+index ebc505ca0..0bdf266bb 100644
+--- a/win/ui_win.h
++++ b/win/ui_win.h
+@@ -168,6 +168,10 @@ uint64_t ui_gpu_render(
+     uint64_t flags
+ );
+ bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
++// Compiles `fn_name` from HLSL appended to materials.hlsl as the fragment shader of quads with
++// kind UI_QUAD_MATERIAL_BASE + slot (1..UI_MAX_MATERIALS). Empty source clears the slot.
++bool     ui_gpu_register_material(UiGpu *g, uint32_t slot, const char *hlsl_src, size_t hlsl_len,
++                                  const char *fn_name, size_t fn_len, char *err_buf, size_t err_cap);
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
+ bool     ui_gpu_upload_external_pixels(

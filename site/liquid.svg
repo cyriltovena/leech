@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 180" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".85"/>
+      <stop offset=".14" stop-color="#fff" stop-opacity=".24"/>
+      <stop offset=".7" stop-color="#000" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#000" stop-opacity=".66"/>
+    </linearGradient>
+    <linearGradient id="lip">
+      <stop stop-color="#fff" stop-opacity=".3"/>
+      <stop offset=".26" stop-color="#fff"/>
+      <stop offset=".61" stop-color="#fff" stop-opacity=".14"/>
+      <stop offset=".9" stop-color="#fff" stop-opacity=".9"/>
+    </linearGradient>
+  </defs>
+  <path d="M0 24C110 143 270 3 400 38V180H0Z" fill="#fff" opacity=".19"/>
+  <path d="M0 82Q64 56 160 66C255 76 342 112 400 23V180H0Z" fill="#000" opacity=".33"/>
+  <path d="M0 45C160 -14 260 144 400 33V180H0Z" fill="url(#glass)"/>
+  <path d="M0 45C160 -14 260 144 400 33" stroke="url(#lip)" stroke-width="3" opacity=".95" fill="none"/>
+  <path d="M0 136C135 174 267 56 400 82V180H0Z" fill="url(#glass)" opacity=".26"/>
+  <path d="M0 49C160 -10 261 153 400 37" stroke="white" opacity=".25" fill="none" stroke-width="5"/>
+  <path d="M0 58C166 -7 277 148 400 44" stroke="white" opacity=".25" fill="none" stroke-width="1.5"/>
+  <path d="M0 74Q57 159 210 118T400 100V180H0Z" fill="#000" opacity=".18"/>
+  <g fill="#fff" opacity=".48">
+    <circle cx="48" cy="74" r="2"/><circle cx="52" cy="82" r="1"/>
+    <circle cx="180" cy="93" r="1.5"/><circle cx="348" cy="87" r="2.5"/><circle cx="338" cy="101" r="1"/>
+  </g>
+</svg>

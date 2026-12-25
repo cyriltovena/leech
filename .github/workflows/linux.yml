@@ -1,0 +1,37 @@
+name: Linux
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '**.blood'
+      - package.lock
+      - '*.nix'
+      - flake.lock
+      - '**.patch'
+      - '**.c'
+      - '**.wgsl'
+      - tools/linux-smoke.py
+      - .github/workflows/linux.yml
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build the Linux package and run Blood tests
+        run: nix build --no-write-lock-file -L
+      - name: Scan a fixture and render with software Vulkan
+        run: |
+          mesa=$(nix build --inputs-from . nixpkgs#mesa --no-link --print-out-paths)
+          export VK_DRIVER_FILES="$mesa/share/vulkan/icd.d/lvp_icd.x86_64.json"
+          test -r "$VK_DRIVER_FILES"
+          python3 tools/linux-smoke.py ./result/bin/leech

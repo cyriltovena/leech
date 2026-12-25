@@ -20,7 +20,12 @@ priv fn win_time(high: u32, low: u32) -> u32 {
 /// Skip reparse points, offline items and cloud placeholders that require a recall.
 priv fn win_skip(attrs: u32) -> bool { (attrs & 0x0044_1400) != 0 }
 
-@repr(C) priv struct WinCaseInfo { flags: u32 = NONE }
+/// Volume folders that Windows scans omit without enumerating their contents.
+priv fn win_skip_name(name: str) -> bool {
+    ascii_name(name, "$$recycle.bin") || ascii_name(name, "system volume information")
+}
+
+@repr(C) priv struct WinCaseInfo { flags: u32 = NONE, tag: u32 = 0 }
 
 /// FileCaseSensitiveInfo is per containing directory. Failure keeps exact-name behavior.
 priv fn win_case_flags(path: [u16]) -> u32 needs { Folder } {
@@ -39,7 +44,7 @@ priv fn win_cargo_alias_marks(aliases: u16, cargo_file: bool, flags: u32) -> u16
     if cargo_file || (aliases & CARGO) != 0 { aliases } else { 0 }
 }
 
-fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
+fn Scan.list_windows(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
     if std.os.target_os() != 2 { return }
     let folder = std.text.from_utf8_lossy(job.path.view_of())
     let wide = win_wide(folder)
@@ -54,14 +59,16 @@ fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mu
     let handle = Folder.first(pattern.view_of(), mut data)
     if handle == 0xFFFF_FFFF_FFFF_FFFF { me.denied = Folder.last_error() != 2; return }
     defer { let _ = Folder.close_find(handle) }
+    let cargo_kid = NONE
+    let (config, modern, cache_tag) = (false, false, false)
     let aliases: u16 = 0
     loop {
         if s.stop.load(.Acquire) { break }
-        if !win_skip(data.attrs) {
+        if win_skip(data.attrs) { me.skipped = true } else {
             let n: u64 = 0
             while n < 260 && data.file_name[n] != 0 { n += 1 }
             let name = try { std.utf16.utf16_to_utf8_strict(data.file_name[0..n])? } catch { std.Malformed { .. } => { me.denied = true; "" } }
-            if name != "" && name != "." && name != ".." && name != "$$Recycle.Bin" && name != "System Volume Information" {
+            if win_skip_name(name) { me.skipped = true } else if name != "" && name != "." && name != ".." {
                 let directory = (data.attrs & 16) != 0
                 let mark = mark_of(name, !directory)
                 me.marks = me.marks | mark
@@ -72,6 +79,7 @@ fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mu
                     let path = std.bytes.Bytes.with_capacity(prefix.len() + name.len())
                     path.push_str(prefix)
                     path.push_str(name)
+                    if name == ".cargo" { cargo_kid = mine.len().to_u32() }
                     mine.push(Work { id, path })
                 } else {
                     if mark != CARGO && ascii_name(name, "cargo.toml") { aliases = aliases | CARGO }
@@ -84,6 +92,10 @@ fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mu
                     }
                     let size = (data.size_hi.to_u64() << 32) | data.size_lo.to_u64()
                     let modified = win_time(data.write_hi, data.write_lo)
+                    if mark == CACHE_TAG && (data.attrs & 0x40) == 0 && size >= 43 { cache_tag = true }
+                    if job.cargo_project != NONE && size > 0 && size <= 16384 {
+                        if name == "config" { config = true } else if name == "config.toml" { modern = true }
+                    }
                     me.files += 1
                     me.newest = std.num.max(me.newest, modified)
                     if size < BIG_FILE { me.loose += size } else {
@@ -98,12 +110,22 @@ fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mu
     if aliases != 0 && !me.denied && !s.stop.load(.Acquire) {
         me.marks = me.marks | win_cargo_alias_marks(aliases, (me.marks & CARGO) != 0, win_case_flags(wide.view_of()))
     }
+    if me.denied || me.skipped || s.stop.load(.Acquire) { return }
+    if cache_tag && job.id != 0 && (me.marks & GIT) == 0 && (me.marks & BARE) != BARE && windows_project_root(folder) {
+        me.cache_tag = win_cache_tag(folder, mut buf)
+    }
+    if cargo_kid != NONE && (me.marks & CARGO) != 0 && (me.marks & BARE) != BARE && windows_project_root(folder) {
+        mine[cargo_kid.to_u64()].cargo_project = job.id
+    }
+    if job.cargo_project != NONE && (config || modern) && win_case_flags(wide.view_of()) == 0 {
+        if win_cargo_target(folder, config, modern, mut buf) is .Some(target) { out.cargo_targets.push((job.cargo_project, move target)) }
+    }
 }
 
-/// Direct3D has no Metal material slots. Draw the same spring and wave state with ordinary quads.
+/// The fallback without shaders. Draw the same spring and wave state with ordinary quads.
 fn windows_cell(mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32, hot: bool) {
     let edge = if hot { 0xffc7ba } else if c.level > 0.0 { 0xb63b46 } else { 0x503b42 }
-    let _ = v.paint_rect(ui.PaintRect { at: r, radius: 4.0, fill: ink(if hot { 0x53303b } else { 0x281e24 }, alpha), border_w: 1.0, border_color: ink(edge, alpha) })
+    let _ = v.paint_rect(ui.PaintRect { at: r, radius: 4.0, fill: ink(if hot { 0x64414c } else if c.group || c.node == REST || c.level > 0.0 { 0x281e24 } else { c.tint }, alpha), border_w: 1.0, border_color: ink(edge, alpha) })
     if c.group || c.level <= 0.0 || r.w < 3.0 || r.h < 3.0 { return }
     let h = r.h - 2.0
     let amount = std.num.clamp(c.level * h - air(h), 1.0, h)
@@ -135,4 +157,50 @@ fn windows_drop(mut v: ui.View<Msg>, x: f32, y: f32, size: f32, level: f32) {
         let color = if t < 1.0 - level { 0x541326 } else if t < 1.025 - level { 0xff8a66 } else if t < 0.73 { 0xf12239 } else { 0xbf0a25 }
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + (0.5 - radius) * size, y + i.to_f32(), 2.0 * radius * size, 1.0), fill: ink(color, 1.0) })
     }
+}
+
+fn drive_root(path: str) -> bool { path.len() == 3 && path.ends_with(":/") }
+
+fn windows_start(home: str) -> str needs { Folder, std.sys.Env } {
+    if windows_readable(home) { return home.clone() }
+    let drive = std.sys.Env.var("SystemDrive") ?? "C:"
+    "$drive/"
+}
+
+fn windows_readable(path: str) -> bool needs { Folder } {
+    if std.os.target_os() != 2 || path.is_empty() { return false }
+    let wide = win_wide(path)
+    let attrs = Folder.attributes(wide.view_of())
+    if win_skip(attrs) || (attrs & 16) == 0 { return false }
+    // FILE_LIST_DIRECTORY, share all, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+    let handle = Folder.open_dir(wide.view_of(), 1, 7, 0, 3, 0x0220_0000, 0)
+    if handle == 0xFFFF_FFFF_FFFF_FFFF { return false }
+    let _ = Folder.close_dir(handle)
+    true
+}
+
+fn windows_location(path: str) -> Navigation needs { Folder, Volume, std.sys.Clock } {
+    if !windows_readable(path) { return .Unavailable("Choose a readable folder or a connected drive.") }
+    .Ready { path: path.clone(), whole: drive_root(path), space: space_of(path), now: seconds_now() }
+}
+
+fn App.pick_windows(mut a: App, host: u64, start: str, jobs: std.sync.Channel<Job>) needs { Skin } {
+    if std.os.target_os() != 2 { return }
+    let initial = win_wide(start)
+    let buffer = std.buf.filled<u16>(32768, 0)
+    let out: [u16] = buffer.slice_mut(0, 32768)
+    let count = Skin.pick_folder(host, initial.view_of(), mut out, 32768)
+    a.windows_choice(count, out, jobs)
+}
+
+fn App.windows_choice(mut a: App, count: i32, out: [u16], jobs: std.sync.Channel<Job>) {
+    if count == 0 { a.take(.Navigated(.Cancelled)); return }
+    if count < 0 || count.to_u64() > out.len {
+        a.take(.Navigated(.Unavailable("Could not open the folder picker.")))
+        return
+    }
+    try {
+        let path = std.utf16.utf16_to_utf8_strict(out[0..count.to_u64()])?
+        let _ = jobs.try_send(.Navigate { path: std.text.replace(path, "\\", "/"), mount: .None })
+    } catch { std.Malformed { .. } => a.take(.Navigated(.Unavailable("Choose a folder with a valid Unicode path."))) }
 }
