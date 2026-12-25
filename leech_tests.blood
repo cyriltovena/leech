@@ -1193,3 +1193,35 @@ test "This Mac totals include caches outside Home and keep Trash separate" {
         assert after == d.sums[Kind.Caches.ix()].bytes && kept == trash
     }
 }
+
+test "the update check separates errors from current and newer releases" {
+    let json = r#"{"tag_name":"v0.1.10","body":"Fix *map*","draft":false,"prerelease":false}"#
+    assert update_result("0.1.5", json, .Homebrew(.Unavailable), false) is .Available { version, notes, wait } && version == "0.1.10" && notes == "Fix *map*" && !wait
+    assert update_result("0.1.5", json, .Unknown, true) is .Available { wait, .. } && wait
+    assert update_result("0.1.5", json, .Homebrew(.Unavailable), true) is .Available { wait, .. } && wait
+    assert update_result("0.1.10", json, .Unknown, false) is .Current
+    assert update_result("0.2.0", json, .Homebrew(.Unavailable), false) is .Current
+    assert update_result("0.1.5", json, .Unknown, false) is .Available { wait, .. } && !wait
+    assert update_result("0.1.5", r#"{"tag_name":"v1.0.0-rc.1","draft":false,"prerelease":false,"body":null}"#, .Unknown, false) is .Current
+    assert update_result("0.1.5", "{}", .Unknown, false) is .Invalid
+    assert update_result("0.1.5", r#"{"tag_name":"broken","draft":false,"prerelease":false,"body":null}"#, .Homebrew(.Unavailable), false) is .Invalid
+}
+
+test "updates cannot interrupt scans, cleanup confirmation or moves to Trash" {
+    let a = with_item(.Node)
+    assert a.can_restart_for_update()
+    a.armed = true
+    assert !a.can_restart_for_update()
+    a.armed = false
+    a.bulk.review = true
+    assert !a.can_restart_for_update()
+    a.bulk.review = false
+    a.bulk.pending = 1
+    assert !a.can_restart_for_update()
+    a.bulk.pending = 0
+    a.busy = true
+    assert !a.can_restart_for_update()
+    a.busy = false
+    a.act(.Rescan)
+    assert a.reading && !a.can_restart_for_update()
+}

@@ -75,12 +75,15 @@ static BOOL prepareCache(void) {
 }
 @end
 
+void leech_install_updates(NSMenu *menu);
+
 void leech_install_menu_command(void) {
     NSMenu *menu = NSApp.mainMenu.itemArray.firstObject.submenu;
     NSMenuItem *item = [menu insertItemWithTitle:@"Show Leech in Menu Bar" action:@selector(start:)
                                  keyEquivalent:@"" atIndex:0];
     item.target = LeechStart.class;
     [menu insertItem:NSMenuItem.separatorItem atIndex:1];
+    leech_install_updates(menu);
 }
 
 static NSString *sizeText(uint64_t bytes) {

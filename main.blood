@@ -306,6 +306,7 @@ fn turn(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, scan: Scan, j
             if std.os.target_os() == 1 && !app.reading && app.whole { let _ = save_summary(app.disk) }
             app.took = ((std.perf.now_ns() - started).to_f64() / 1.0e9).to_f32()
         }
+        if std.os.target_os() == 1 { app.poll_update() }
         let size = scene.vp()
         app.resize(size.w, size.h)
         let now = std.perf.now_ns()

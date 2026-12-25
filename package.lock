@@ -9,6 +9,24 @@ Lock {
       path: "pkg/abi"
     }
     LockedDep {
+      name: "semver"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:e6ed821c361657d2a98fa0f7ad09438508887ef00a4cddc135691af8ba33ddd9"
+      path: "pkg/semver"
+    }
+    LockedDep {
+      name: "transfusion"
+      url: "https://github.com/cyriltovena/transfusion.git"
+      version: "0.1.0-alpha.1"
+      ref: "refs/tags/v0.1.0-alpha.1"
+      commit: "30aa54db33aab5bf17d9c3ac8a8211d83aef2db4"
+      hash: "blake3:873986701597e13ba4dc15ee4ac41ad1f77cb16ac4e0377fc2a513a3ec04f221"
+      deps: ["semver"]
+    }
+    LockedDep {
       name: "ui"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

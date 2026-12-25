@@ -25,6 +25,12 @@ Pass a folder to limit the scan. Use `leech /` for **This Mac**. macOS can restr
 
 The [Homebrew formula](https://github.com/cyriltovena/homebrew-tap) installs a prebuilt command with an ad hoc signature. The binary has no Apple notarization.
 
+## Mac updates
+
+In the map window, choose **Leech → Check for Updates…** to compare your version with the latest stable [GitHub release](https://github.com/cyriltovena/leech/releases). Leech uses [Transfusion](https://github.com/cyriltovena/transfusion) to read the release notes. The check contacts GitHub only on request. It sends no scan data.
+
+Leech never installs an update or restarts for you. Finish active scans and cleanups first. For Homebrew, wait for the formula to update and run `brew upgrade cyriltovena/tap/leech`. For a direct download, follow the release link.
+
 ## Mac menu bar
 
 Choose **Leech → Show Leech in Menu Bar**, or run `leech --menu-bar`. Click the drop to check the free space on your startup disk. [View the panel](docs/menu-bar.png). The value refreshes once a minute, when the Mac wakes and when you open the panel. You can close the map without stopping the menu bar.
@@ -144,4 +150,4 @@ Run `./leech "$HOME" --time` to print scan statistics without opening a window. 
 
 ## Homebrew release
 
-Run `./scripts/release-macos.sh` on Apple silicon with the pinned Blood toolchain. Set `BLOOD_ROOT` to its install directory if needed. Attach both universal archives (the CLI and the separate `-app.tar.gz` bundle) and both checksums from `dist/` to the matching stable GitHub release. The tap checks for updates twice an hour.
+Set `VERSION` in `updates.blood` for both the standalone binary and the app bundle. Run `./scripts/release-macos.sh` on Apple silicon with the pinned Blood toolchain. Set `BLOOD_ROOT` to its install directory if needed. Attach both universal archives (the CLI and the separate `-app.tar.gz` bundle) and both checksums from `dist/` to the matching stable GitHub release. The tap checks for updates twice an hour.

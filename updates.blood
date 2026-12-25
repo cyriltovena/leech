@@ -1,0 +1,39 @@
+namespace leech
+
+/// Also read by scripts/package-macos.sh. The Homebrew binary has no Info.plist.
+priv const VERSION: str = "0.1.5"
+
+fn App.can_restart_for_update(a: App) -> bool {
+    !a.reading && !a.busy && !a.armed && !a.bulk.review && a.bulk.pending == 0
+}
+
+enum Update {
+    Invalid
+    Current
+    Available { version: str, notes: str, wait: bool }
+}
+
+fn update_result(current: str, body: str, source: transfusion.Installation, busy: bool) -> Update {
+    let result: Option<Option<transfusion.Release>> = try transfusion.from_github(current, body)
+    let .Some(next) = result else { return .Invalid }
+    let .Some(release) = next else { return .Current }
+    let action = transfusion.action(source, busy)
+    .Available { version: release.version.clone(), notes: release.notes.clone(), wait: busy || !(action is .ShowRelease) }
+}
+
+fn App.poll_update(a: App) needs { Skin } {
+    let size = Skin.update_size()
+    if size == 0 { return }
+    let buffer = std.bytes.Bytes.zeroed(size)
+    let data: [u8] = buffer.slice_mut(0, size)
+    let brew = Skin.read_update(mut data)
+    let body = std.text.from_utf8_slice(data) ?? ""
+    // A receipt identifies the formula, but cannot prove an upgrade is available.
+    // Standalone downloads and ad hoc bundles have no signed update provider.
+    let source = if brew != 0 { transfusion.Installation.Homebrew(.Unavailable) } else { transfusion.Installation.Unknown }
+    match update_result(VERSION, body, source, !a.can_restart_for_update()) {
+        .Invalid => Skin.show_update(VERSION, "", "", 0)
+        .Current => Skin.show_update(VERSION, VERSION, "", 0)
+        .Available { version, notes, wait } => Skin.show_update(VERSION, version, notes, if wait { 1 } else { 0 })
+    }
+}
