@@ -12,6 +12,7 @@ extern service Skin {
     @target(os: "macos") fn update_command() -> u32 = "leech_update_command"
     @target(os: "macos") fn auto_updates() -> bool = "leech_auto_updates"
     @target(os: "macos") fn show_update(heading: [u8], detail: [u8], notes: [u8], url: [u8], command: u32, can_opt_in: bool) = "leech_show_update"
+    @target(os: "macos") fn text_image(host: u64, image: u64, runs: [ui.engine.TextRun], bytes: [u8], mut images: [ui.engine.ImageInst]) -> u64 = "leech_text_image"
     @target(os: "macos") fn menu_bar() -> u32 = "leech_menu_bar"
     @target(os: "macos") fn save_summary(cleanup: u64, trash: u64, incomplete: u32) -> u32 = "leech_save_summary"
     @target(os: "macos") fn clear_summary() = "leech_clear_summary"

@@ -36,6 +36,8 @@ pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, prob
 }
 
 pub struct App {
+    /// Texture shared across rescans until the window closes.
+    text_image: u64 = 0
     /// How to name the folder that is read, and whether it is the whole disk.
     place: str
     home: str = ""

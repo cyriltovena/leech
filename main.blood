@@ -318,7 +318,10 @@ fn turn(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.
         moving = app.advance(dt)
         if moving { scene.invalidate() }
         let kind = scene.step_host_with(app, mut sh, draw)
-        if !(kind is .Idle) { let _ = sh.present(mut scene, kind, scene.wants_frame() || moving) }
+        if !(kind is .Idle) {
+            app.text_image = prepare_text(mut sh, scene, app.text_image)
+            let _ = sh.present(mut scene, kind, scene.wants_frame() || moving)
+        }
         continue()
     }
 }

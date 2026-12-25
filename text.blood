@@ -1,0 +1,21 @@
+namespace leech
+
+/// On Intel Macs draw labels through the image pipeline instead of the Metal glyph atlas.
+/// The host owns the texture until its window closes. Keep normal runs if an upload fails.
+pub fn prepare_text(mut sh: ui.Window, scene: ui.Scene<Msg>, image: u64) -> u64 needs { Skin } {
+    if std.os.target_os() != 1 || image == std.u64.MAX { return image }
+    if sh.core.fb.runs.is_empty() || !sh.core.fb.images.is_empty() { return image }
+    let blank = ui.engine.image_inst(ui.Rect.new(0.0, 0.0, 0.0, 0.0), ui.Rect.new(0.0, 0.0, 0.0, 0.0), ui.ImageId.none(), 0, 1.0)
+    for _ in 0..sh.core.fb.runs.len() { sh.core.fb.images.push(blank) }
+    let text: [u8] = if sh.core.fb.text.is_empty() { scene.slab.v.decl.bytes.view_of() } else { sh.core.fb.text.view_of() }
+    let batch = std.mem.replace(mut sh.core.fb.images, [])
+    let images = batch.view_of_mut()
+    let result = Skin.text_image(sh.core.host_handle(), image, sh.core.fb.runs.view_of(), text, mut images)
+    sh.core.fb.images = move batch
+    if result == 0 || result == std.u64.MAX {
+        sh.core.fb.images.clear()
+        return if result == 0 { image } else { result }
+    }
+    sh.core.fb.runs.clear()
+    result
+}

@@ -137,6 +137,7 @@ fn render(move app: leech.App, move tape: Vec<Late>, from: f64, to: f64, speed: 
         let kind = scene.step_host_with(app, mut sh, leech.draw)
         busiest = std.num.max(busiest, std.perf.now_ns() - start)
         if frame.to_f64() < from * 60.0 || frame % every != 0 { continue }
+        app.text_image = leech.prepare_text(mut sh, scene, app.text_image)
         let _ = sh.present_offscreen(mut scene, kind, true)
         let n = sh.pixel_size().byte_len()
         if px.len() != n { px = std.buf.filled<u8>(n, 0) }
