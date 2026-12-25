@@ -1,0 +1,326 @@
+name: Linux release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (defaults to tag name)'
+        required: false
+        type: string
+      publish:
+        description: 'Attest and upload tarballs to the GitHub Release'
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - scripts/build-linux.sh
+      - scripts/package-linux-tarball.sh
+      - packaging/**
+      - package.blood
+      - package.lock
+      - tools/blood-ui-linux-materials.patch
+      - tools/linux-smoke.py
+      - .github/workflows/linux-release.yml
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: '0.0.23'
+  # Blood UI needs #embed (Clang 19+); Ubuntu 24.04's default is Clang 18.
+  CLANG_VERSION: '20'
+  WGPU_VERSION: 'v29.0.1.1'
+  WGPU_LICENSE_MIT_SHA256: 'c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4'
+  WGPU_LICENSE_APACHE_SHA256: 'a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9'
+
+jobs:
+  build:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            blood_arch: x86_64
+            blood_sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+            wgpu_arch: x86_64
+            wgpu_sha256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            blood_arch: arm64
+            blood_sha256: d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
+            wgpu_arch: aarch64
+            wgpu_sha256: 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve release version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == refs/tags/v* ]]; then
+            version="${REF_NAME#v}"
+            if [ -n "$INPUT_VERSION" ] && [ "${INPUT_VERSION#v}" != "$version" ]; then
+              echo "error: version input '$INPUT_VERSION' does not match tag '$REF_NAME'" >&2
+              exit 2
+            fi
+          else
+            if [ "$INPUT_PUBLISH" = "true" ]; then
+              echo "error: publish=true requires running from a v* tag ref (got '$REF')" >&2
+              exit 2
+            fi
+            if [ -n "$INPUT_VERSION" ]; then
+              version="${INPUT_VERSION#v}"
+            else
+              version="0.0.0-dev.${GITHUB_SHA::7}"
+            fi
+          fi
+          case "$version" in
+            ""|.|..|-*|*[!0-9A-Za-z._-]*)
+              echo "error: invalid version '$version'" >&2
+              exit 2
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install build and smoke-test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates \
+            "clang-${CLANG_VERSION}" \
+            curl \
+            git \
+            libdbus-1-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libglib2.0-bin \
+            libharfbuzz-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libxcb-randr0-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            "lld-${CLANG_VERSION}" \
+            mesa-vulkan-drivers \
+            patch \
+            pkg-config \
+            python3 \
+            unzip \
+            xdg-utils
+
+      - name: Download and verify Blood and wgpu-native
+        env:
+          BLOOD_ARCH: ${{ matrix.blood_arch }}
+          BLOOD_SHA256: ${{ matrix.blood_sha256 }}
+          WGPU_ARCH: ${{ matrix.wgpu_arch }}
+          WGPU_SHA256: ${{ matrix.wgpu_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/blood" "$RUNNER_TEMP/wgpu" "$RUNNER_TEMP/wgpu-notices"
+
+          blood_url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-${BLOOD_ARCH}.tar.gz"
+          curl -fsSL --retry 3 "$blood_url" -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "${BLOOD_SHA256}  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+
+          wgpu_url="https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-${WGPU_ARCH}-release.zip"
+          curl -fsSL --retry 3 "$wgpu_url" -o "$RUNNER_TEMP/wgpu.zip"
+          echo "${WGPU_SHA256}  $RUNNER_TEMP/wgpu.zip" | sha256sum -c -
+          unzip -qo "$RUNNER_TEMP/wgpu.zip" -d "$RUNNER_TEMP/wgpu"
+
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/gfx-rs/wgpu-native/${WGPU_VERSION}/LICENSE.MIT" -o "$RUNNER_TEMP/wgpu-notices/LICENSE.MIT"
+          echo "${WGPU_LICENSE_MIT_SHA256}  $RUNNER_TEMP/wgpu-notices/LICENSE.MIT" | sha256sum -c -
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/gfx-rs/wgpu-native/${WGPU_VERSION}/LICENSE.APACHE" -o "$RUNNER_TEMP/wgpu-notices/LICENSE.APACHE"
+          echo "${WGPU_LICENSE_APACHE_SHA256}  $RUNNER_TEMP/wgpu-notices/LICENSE.APACHE" | sha256sum -c -
+
+      - name: Build Leech and run Blood tests
+        run: |
+          set -euo pipefail
+          export CLANG_BIN="/usr/bin/clang-${CLANG_VERSION}"
+          "$CLANG_BIN" --version
+          ./scripts/build-linux.sh \
+            --blood "$RUNNER_TEMP/blood/blood" \
+            --wgpu-prefix "$RUNNER_TEMP/wgpu" \
+            --rpath '$ORIGIN/../lib' \
+            --out "$RUNNER_TEMP/leech" \
+            --test
+          git diff --exit-code -- package.lock
+
+      - name: Package release tarball
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          ./scripts/package-linux-tarball.sh \
+            --version "$VERSION" \
+            --arch "$ARCH" \
+            --binary "$RUNNER_TEMP/leech" \
+            --wgpu-prefix "$RUNNER_TEMP/wgpu" \
+            --blood-dir "$RUNNER_TEMP/blood" \
+            --wgpu-notices "$RUNNER_TEMP/wgpu-notices" \
+            --out-dir dist
+
+      - name: Smoke-test 2D and 3D rendering from the unpacked tarball
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          WGPU_ARCH: ${{ matrix.wgpu_arch }}
+        run: |
+          set -euo pipefail
+          pkg="leech-${VERSION}-linux-${ARCH}"
+          (cd dist && sha256sum -c "${pkg}.tar.gz.sha256")
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar xzf "dist/${pkg}.tar.gz" -C "$RUNNER_TEMP/unpacked"
+          bin="$RUNNER_TEMP/unpacked/${pkg}/bin/leech"
+          bundled_wgpu="$RUNNER_TEMP/unpacked/${pkg}/lib/libwgpu_native.so"
+          ldd_out="$(ldd "$bin")"
+          printf '%s\n' "$ldd_out"
+          if printf '%s\n' "$ldd_out" | grep -q 'not found'; then
+            echo "error: missing shared library dependencies" >&2
+            exit 1
+          fi
+          wgpu_hit="$(printf '%s\n' "$ldd_out" | awk '$1 == "libwgpu_native.so" { print $3 }')"
+          if [ -z "$wgpu_hit" ] || [ ! -e "$wgpu_hit" ] || [ "$(realpath "$wgpu_hit")" != "$(realpath "$bundled_wgpu")" ]; then
+            echo "error: binary did not resolve bundled libwgpu_native.so (got '${wgpu_hit:-none}', expected '$bundled_wgpu')" >&2
+            exit 1
+          fi
+          icd="/usr/share/vulkan/icd.d/lvp_icd.${WGPU_ARCH}.json"
+          if [ ! -r "$icd" ]; then
+            icd="$(compgen -G '/usr/share/vulkan/icd.d/lvp_icd*.json' | head -n 1 || true)"
+          fi
+          test -n "$icd" && test -r "$icd"
+          VK_DRIVER_FILES="$icd" python3 tools/linux-smoke.py "$bin"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: leech-linux-${{ matrix.arch }}
+          path: |
+            dist/leech-*.tar.gz
+            dist/leech-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Attest and publish Linux release assets
+    needs: build
+    if: >-
+      github.event_name != 'pull_request' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish == true))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: leech-linux-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify artifacts and generate SHA256SUMS-linux
+        id: files
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${REF_NAME#v}"
+          case "$version" in
+            ""|.|..|-*|*[!0-9A-Za-z._-]*)
+              echo "error: invalid release tag '$REF_NAME'" >&2
+              exit 2
+              ;;
+          esac
+          x86_tarball="leech-${version}-linux-x86_64.tar.gz"
+          arm_tarball="leech-${version}-linux-arm64.tar.gz"
+          cd dist
+          for f in "$x86_tarball" "${x86_tarball}.sha256" "$arm_tarball" "${arm_tarball}.sha256"; do
+            if [ ! -f "$f" ]; then
+              echo "error: missing expected build artifact: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum -c "${x86_tarball}.sha256"
+          sha256sum -c "${arm_tarball}.sha256"
+          sha256sum "$arm_tarball" "$x86_tarball" | LC_ALL=C sort -k2 > SHA256SUMS-linux
+          sha256sum -c SHA256SUMS-linux
+          cat SHA256SUMS-linux
+          echo "x86_tarball=$x86_tarball" >> "$GITHUB_OUTPUT"
+          echo "arm_tarball=$arm_tarball" >> "$GITHUB_OUTPUT"
+
+      - name: Attest Linux x86_64 tarball
+        id: attest_x86_64
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/${{ steps.files.outputs.x86_tarball }}
+
+      - name: Attest Linux arm64 tarball
+        id: attest_arm64
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/${{ steps.files.outputs.arm_tarball }}
+
+      - name: Attest SHA256SUMS-linux
+        id: attest_sums
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/SHA256SUMS-linux
+
+      - name: Stage Sigstore attestation bundles
+        env:
+          X86_TARBALL: ${{ steps.files.outputs.x86_tarball }}
+          X86_BUNDLE: ${{ steps.attest_x86_64.outputs.bundle-path }}
+          ARM_TARBALL: ${{ steps.files.outputs.arm_tarball }}
+          ARM_BUNDLE: ${{ steps.attest_arm64.outputs.bundle-path }}
+          SUMS_BUNDLE: ${{ steps.attest_sums.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          install -m 0644 "$X86_BUNDLE" "dist/${X86_TARBALL}.sigstore.json"
+          install -m 0644 "$ARM_BUNDLE" "dist/${ARM_TARBALL}.sigstore.json"
+          install -m 0644 "$SUMS_BUNDLE" "dist/SHA256SUMS-linux.sigstore.json"
+
+      - name: Upload Linux tarballs, checksums, and Sigstore bundles to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          X86_TARBALL: ${{ steps.files.outputs.x86_tarball }}
+          ARM_TARBALL: ${{ steps.files.outputs.arm_tarball }}
+        run: |
+          set -euo pipefail
+          tag="$REF_NAME"
+          case "$tag" in
+            v|v.|v..|v-*|v*[!0-9A-Za-z._-]*)
+              echo "error: invalid release tag '$tag'" >&2
+              exit 2
+              ;;
+          esac
+          # The existing release process owns release creation.
+          gh release view "$tag" >/dev/null
+          gh release upload "$tag" \
+            "dist/${X86_TARBALL}" \
+            "dist/${X86_TARBALL}.sigstore.json" \
+            "dist/${ARM_TARBALL}" \
+            "dist/${ARM_TARBALL}.sigstore.json" \
+            dist/SHA256SUMS-linux \
+            dist/SHA256SUMS-linux.sigstore.json
