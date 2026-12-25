@@ -4,9 +4,18 @@ namespace leech
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.FsSys, std.os.Libc, Folder, ui.WindowHost, Skin, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
+        let cli = parse_cli(args.view_of())
+        if !cli.error.is_empty() {
+            std.sys.Stdio.eprintln("leech: ${cli.error}")
+            return 2
+        }
+        if cli.mode == .Help {
+            try { std.sys.Stdio.write_out(cli_usage())? } catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
         let win = std.os.target_os() == 2
         let home = if win { std.text.replace(std.sys.Env.var("USERPROFILE") ?? "C:/", "\\", "/") } else { std.sys.Env.var("HOME") ?? "/" }
-        let root = if args.is_empty() { if win { home.clone() } else { "/" } } else { args[0].clone() }
+        let root = if cli.root.is_empty() { if win { home.clone() } else { "/" } } else { cli.root.clone() }
         if win {
             let cwd = try { std.sys.cwd()? } catch { std.sys.IoError { .. } => home.clone() }
             root = windows_root(root, cwd)
@@ -18,9 +27,11 @@ pub fn main() -> u8 {
         } else if !root.starts_with("/") { root = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", root)) }
         if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return 1 }
         let now = seconds_now()
-        let app = App { place: short_place(root, home), whole: root == "/" || win && root.len() == 3 && root.ends_with(":/"), disk: Disk.new(real_root(root), now), space: space_of(root) }
-        if args.len() > 1 && args[1] == "--render" { return leech.shots.run(move app, args.view_of()[2..args.len()]) }
-        if args.len() > 1 && args[1] == "--time" { return time_scan(app.disk.root, now) }
+        let real = real_root(root)
+        if cli.mode == .Time { return time_scan(real, now) }
+        if cli.mode == .Toml { return toml_scan(real, now, cli) }
+        let app = App { place: short_place(root, home), whole: root == "/" || win && root.len() == 3 && root.ends_with(":/"), disk: Disk.new(real, now), space: space_of(root) }
+        if cli.mode == .Render { return leech.shots.run(move app, cli.render_args.view_of()) }
         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
         defer (move jobs).release()
         let results: std.sync.Channel<Done> = std.sync.Channel.unbounded()
@@ -126,12 +137,14 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs 
     }
 }
 
+fn safe_linux_path(path: str) -> bool { path.starts_with("/") && !path.contains("�") }
+
 fn trash_path(path: str) -> str needs { std.sys.Process } {
     if std.os.target_os() == 1 { return run_tool("/usr/bin/trash", [path.clone()]) }
     if !std.os.linux() { return "Trash is not supported on this platform" }
     // Disk.path uses display names. A replacement character may stand for an invalid UTF-8
     // byte, so the path could name a different file that must not be moved to the trash.
-    if !path.starts_with("/") || path.contains("�") { return "Cannot safely move this path to Trash" }
+    if !safe_linux_path(path) { return "Cannot safely move this path to Trash" }
     run_tool("gio", ["trash", "--", path.clone()])
 }
 

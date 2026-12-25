@@ -858,3 +858,91 @@ test "folder shortcuts target the current map folder without an inspector" {
     scene.input_with(mut a, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true } }, draw, test_action)
     assert a.jobs.len() == 1 && a.jobs[0] is .OpenFolder { path: "/x" }
 }
+
+test "every kind has a unique slug that round-trips" {
+    for k in KINDS {
+        let slug = k.slug()
+        assert !slug.is_empty()
+        assert kind_from_slug(slug) == Option.Some(k)
+        assert kind_from_slug(std.text.ascii_lower_str(slug)) == Option.Some(k)
+    }
+    assert kind_from_slug("NODE") == Option.Some(Kind.Node)
+    assert kind_from_slug("unknown") is .None
+}
+
+test "parse_size accepts bytes, SI and binary suffixes, and rejects invalid input" {
+    assert parse_size("0") == Option.Some(0u64)
+    assert parse_size("512") == Option.Some(512u64)
+    assert parse_size("10K") == Option.Some(10_000u64)
+    assert parse_size("100m") == Option.Some(100_000_000u64)
+    assert parse_size("2GB") == Option.Some(2_000_000_000u64)
+    assert parse_size("1KiB") == Option.Some(1_024u64)
+    assert parse_size("4MiB") == Option.Some(4_194_304u64)
+    assert parse_size("1GiB") == Option.Some(1_073_741_824u64)
+    assert parse_size("") is .None
+    assert parse_size("M") is .None
+    assert parse_size("-5M") is .None
+    assert parse_size("10X") is .None
+    assert parse_size("999999999999999999999") is .None
+}
+
+test "parse_cli handles modes, filters and invalid combinations" {
+    let def = parse_cli([])
+    assert def.error == "" && def.mode == .Window && def.root == ""
+    let t = parse_cli(["/tmp", "--time"])
+    assert t.error == "" && t.mode == .Time && t.root == "/tmp"
+    let r = parse_cli(["/tmp", "--render", "0", "10", "2"])
+    assert r.error == "" && r.mode == .Render && r.root == "/tmp" && r.render_args.len() == 3
+    let q = parse_cli(["--toml", "/tmp", "--min-size", "10M", "--min-age", "7", "--kind", "node,rust", "--limit", "25", "--check-worktrees", "--online"])
+    assert q.error == "" && q.mode == .Toml && q.root == "/tmp"
+    assert q.min_bytes == 10_000_000 && q.min_age == 7 && q.limit == 25
+    assert q.check_worktrees && q.online
+    assert (q.categories & Kind.Node.bit()) != 0 && (q.categories & Kind.Rust.bit()) != 0
+    assert (q.categories & Kind.Caches.bit()) == 0
+    assert !parse_cli(["/tmp", "--toml", "--online"]).error.is_empty()
+    assert !parse_cli(["/tmp", "--min-size", "10M"]).error.is_empty()
+    assert !parse_cli(["/tmp", "--toml", "--kind", "bogus"]).error.is_empty()
+    assert !parse_cli(["/tmp", "--toml", "--unknown"]).error.is_empty()
+    assert parse_cli(["--help"]).mode == .Help
+}
+
+test "toml_str escapes quotes, backslashes, and control bytes" {
+    assert toml_str("plain/path") == "\"plain/path\""
+    assert toml_str("C:\\Users\\a\"b\tc\nd\r\x07") == "\"C:\\\\Users\\\\a\\\"b\\tc\\nd\\r\\u0007\""
+}
+
+test "format_toml reports cleanup items, filters and worktree reviews" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech-toml")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let main_repo = "$root/main"
+        let wt = "$root/wt-side"
+        put("$main_repo/package.json")?
+        put("$main_repo/node_modules/pkg/index.js")?
+        assert run_tool("git", ["-C", main_repo.clone(), "init", "-qb", "main"]) == ""
+        assert run_tool("git", ["-C", main_repo.clone(), "-c", "user.name=Test", "-c", "user.email=test@example.com", "add", "package.json"]) == ""
+        assert run_tool("git", ["-C", main_repo.clone(), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "init"]) == ""
+        assert run_tool("git", ["-C", main_repo.clone(), "worktree", "add", "-qb", "side", wt.clone()]) == ""
+        put("$wt/Cargo.toml")?
+        put("$wt/target/debug/bin")?
+        let d = read_disk(root)
+        let all = format_toml(mut d, CliOptions { mode: .Toml, check_worktrees: true }, 12, 1)
+        assert all.contains("read_ms = 12\n") && all.contains("finish_ms = 1\n")
+        assert all.contains("[[category]]\n") && all.contains("kind = \"node\"\n") && all.contains("kind = \"rust\"\n")
+        assert all.contains("[[item]]\n") && all.contains("can_trash = ")
+        assert all.contains("[[worktree]]\n") && all.contains("branch = \"side\"\n")
+        assert all.contains("git_dir = ")
+        let d2 = read_disk(root)
+        let wt_only = format_toml(mut d2, CliOptions { mode: .Toml, worktrees_only: true }, 5, 0)
+        assert !wt_only.contains("[[item]]") && !wt_only.contains("[[category]]")
+        assert wt_only.contains("[[worktree]]\n") && !wt_only.contains("branch = ")
+        let d3 = read_disk(root)
+        let rust_only = format_toml(mut d3, CliOptions { mode: .Toml, categories: Kind.Rust.bit(), limit: 1 }, 5, 0)
+        assert rust_only.contains("kind = \"rust\"\n") && !rust_only.contains("node_modules\"\nkind = \"node\"")
+        assert !rust_only.contains("[[worktree]]")
+        let d4 = read_disk(root)
+        let rust_and_wt = format_toml(mut d4, CliOptions { mode: .Toml, categories: Kind.Rust.bit() | Kind.Tree.bit() }, 5, 0)
+        assert rust_and_wt.contains("kind = \"rust\"\n") && rust_and_wt.contains("[[worktree]]\n")
+    }
+}

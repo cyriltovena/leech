@@ -1,0 +1,347 @@
+/// Headless CLI parsing and TOML reporting for scripts and agents.
+/// Read-only: discovers cleanup candidates and linked Git worktrees without deleting anything.
+namespace leech
+
+@derive(Copy, Eq) pub enum Mode { Window, Time, Render, Toml, Help }
+
+pub struct CliOptions {
+    mode: Mode = .Window
+    root: str = ""
+    render_args: Vec<str> = []
+    min_bytes: u64 = 0
+    min_age: u64 = 0
+    categories: u32 = 0
+    limit: u64 = 0
+    worktrees_only: bool = false
+    check_worktrees: bool = false
+    online: bool = false
+    error: str = ""
+}
+
+priv struct ItemRow {
+    path: str
+    kind: Kind
+    title: str
+    bytes: u64
+    age_days: u64
+    can_trash: bool
+}
+
+priv struct TreeRow {
+    path: str
+    bytes: u64
+    age_days: u64
+}
+
+priv struct TreeJob { ix: u64, path: str }
+priv struct TreeOut { ix: u64, review: Review }
+
+pub fn cli_usage() -> str {
+    let out = "usage: leech [ROOT] [--time | --toml [OPTIONS] | --render FROM TO ...]\n\n"
+    out.push("TOML options (read-only):\n")
+    out.push("  --toml               Emit scan summary, cleanup candidates, and worktrees as TOML\n")
+    out.push("  --min-size SIZE      Minimum item size (bytes or K/M/G/T, KiB/MiB/GiB/TiB)\n")
+    out.push("  --min-age DAYS       Minimum age in days since last modification\n")
+    out.push("  --kind SLUGS         Comma-separated kinds (node,rust,web,python,go,java,flutter,\n")
+    out.push("                       cpp,terraform,packages,xcode,models,caches,trash,worktree)\n")
+    out.push("  --limit N            Maximum entries to emit for items and worktrees\n")
+    out.push("  --worktrees-only     Emit only linked Git worktrees\n")
+    out.push("  --check-worktrees    Run local read-only Git checks on emitted worktrees\n")
+    out.push("  --online             With --check-worktrees, also check GitHub PR status via gh\n")
+    out
+}
+
+/// Parses an unsigned decimal integer. Rejects empty strings, signs, and overflow.
+pub fn parse_u64(raw: str) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    let value: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 { return .None }
+        let digit = (b - 48).to_u64()
+        if value > (0xFFFF_FFFF_FFFF_FFFFu64 - digit) / 10 { return .None }
+        value = value * 10 + digit
+    }
+    .Some(value)
+}
+
+/// Parses a byte size with an optional SI (`K`/`M`/`G`/`T`) or binary (`KiB`/`MiB`/`GiB`/`TiB`) unit.
+pub fn parse_size(raw: str) -> Option<u64> {
+    let s = std.text.ascii_lower_str(raw.trim())
+    if s.is_empty() { return .None }
+    let split = 0u64
+    while split < s.len() && s.byte(split) >= 48 && s.byte(split) <= 57 { split += 1 }
+    if split == 0 { return .None }
+    let .Some(num) = parse_u64(s[0..split].clone()) else { return .None }
+    let unit = s[split..s.len()].clone()
+    let mult: u64 = match unit {
+        "" | "b" => 1
+        "k" | "kb" => 1_000
+        "m" | "mb" => 1_000_000
+        "g" | "gb" => 1_000_000_000
+        "t" | "tb" => 1_000_000_000_000
+        "ki" | "kib" => 1_024
+        "mi" | "mib" => 1_048_576
+        "gi" | "gib" => 1_073_741_824
+        "ti" | "tib" => 1_099_511_627_776
+        _ => return .None
+    }
+    if num > 0xFFFF_FFFF_FFFF_FFFFu64 / mult { return .None }
+    .Some(num * mult)
+}
+
+/// Parses command-line arguments. Keeps `leech [ROOT] --time` and `--render` unchanged.
+pub fn parse_cli(args: [str]) -> CliOptions {
+    let opts = CliOptions {}
+    let saw_toml_flag = false
+    let i: u64 = 0
+    while i < args.len {
+        let a = args[i]
+        if a == "--help" || a == "-h" { opts.mode = .Help; return opts }
+        if a == "--render" {
+            if opts.mode != .Window { opts.error = "cannot combine --render with another mode"; return opts }
+            opts.mode = .Render
+            for j in (i + 1)..args.len { opts.render_args.push(args[j].clone()) }
+            return opts
+        }
+        if a == "--time" {
+            if opts.mode != .Window { opts.error = "cannot combine --time with another mode"; return opts }
+            opts.mode = .Time
+            i += 1
+            continue
+        }
+        if a == "--toml" {
+            if opts.mode != .Window && opts.mode != .Toml { opts.error = "cannot combine --toml with another mode"; return opts }
+            opts.mode = .Toml
+            i += 1
+            continue
+        }
+        if a == "--worktrees-only" { opts.worktrees_only = true; saw_toml_flag = true; i += 1; continue }
+        if a == "--check-worktrees" { opts.check_worktrees = true; saw_toml_flag = true; i += 1; continue }
+        if a == "--online" { opts.online = true; saw_toml_flag = true; i += 1; continue }
+        if a == "--min-size" || a == "--min-age" || a == "--kind" || a == "--limit" {
+            saw_toml_flag = true
+            if i + 1 >= args.len { opts.error = "missing value for $a"; return opts }
+            let val = args[i + 1]
+            if a == "--min-size" {
+                let .Some(bytes) = parse_size(val) else { opts.error = "invalid size for --min-size: $val"; return opts }
+                opts.min_bytes = bytes
+            } else if a == "--min-age" {
+                let .Some(days) = parse_u64(val) else { opts.error = "invalid days for --min-age: $val"; return opts }
+                opts.min_age = days
+            } else if a == "--limit" {
+                let .Some(n) = parse_u64(val) else { opts.error = "invalid number for --limit: $val"; return opts }
+                opts.limit = n
+            } else if a == "--kind" {
+                for raw_slug in val.split(",") {
+                    let slug = raw_slug.trim()
+                    if slug.is_empty() { continue }
+                    let .Some(kind) = kind_from_slug(slug) else { opts.error = "unknown kind: $slug"; return opts }
+                    opts.categories = opts.categories | kind.bit()
+                }
+            }
+            i += 2
+            continue
+        }
+        if a.starts_with("-") {
+            opts.error = "unknown option: $a"
+            return opts
+        }
+        if !opts.root.is_empty() {
+            opts.error = "unexpected extra argument: $a"
+            return opts
+        }
+        opts.root = a.clone()
+        i += 1
+    }
+    if saw_toml_flag && opts.mode != .Toml {
+        opts.error = "TOML filter options require --toml"
+        return opts
+    }
+    if opts.online && !opts.check_worktrees {
+        opts.error = "--online requires --check-worktrees"
+        return opts
+    }
+    opts
+}
+
+priv fn hex_digit(v: u8) -> u8 { if v < 10 { 48 + v } else { 55 + v } }
+
+/// Formats a string as a TOML v1.0 basic string with full control-character escaping.
+pub fn toml_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    out.push_byte(34) // '"'
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34 { out.push_byte(92); out.push_byte(34) }
+        else if b == 92 { out.push_byte(92); out.push_byte(92) }
+        else if b == 8 { out.push_byte(92); out.push_byte(98) }
+        else if b == 9 { out.push_byte(92); out.push_byte(116) }
+        else if b == 10 { out.push_byte(92); out.push_byte(110) }
+        else if b == 12 { out.push_byte(92); out.push_byte(102) }
+        else if b == 13 { out.push_byte(92); out.push_byte(114) }
+        else if b < 32 || b == 127 {
+            out.push_str("\\u00")
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 15))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(34) // '"'
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn bool_text(v: bool) -> str { if v { "true" } else { "false" } }
+
+/// Reviews multiple worktrees in parallel (read-only) while keeping their original order.
+priv fn review_trees(trees: Vec<TreeRow>, online: bool) -> Vec<Review> needs { std.tasks.Tasks, std.os.Libc, std.sys.Process, std.sys.Fs } {
+    let total = trees.len()
+    let reviews: Vec<Review> = []
+    if total == 0 { return reviews }
+    for _ in 0..total { reviews.push(Review {}) }
+    if total == 1 {
+        reviews[0] = review_tree(trees[0].path, online)
+        return reviews
+    }
+    let todo: std.sync.Channel<TreeJob> = std.sync.Channel.unbounded()
+    defer (move todo).release()
+    let done: std.sync.Channel<TreeOut> = std.sync.Channel.unbounded()
+    defer (move done).release()
+    for ix in 0..total { let _ = todo.send(TreeJob { ix, path: trees[ix].path.clone() }) }
+    todo.close()
+    let workers = std.num.min(total, std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS))
+    std.tasks.parallel_for(workers, |_: u64| -> () {
+        loop {
+            let job = try { todo.recv()? } catch { std.sync.ChannelClosed {} => return }
+            let review = review_tree(job.path, online)
+            let _ = done.send(TreeOut { ix: job.ix, review })
+            continue()
+        }
+    })
+    done.close()
+    loop {
+        let got = try { done.recv()? } catch { std.sync.ChannelClosed {} => break }
+        reviews[got.ix] = got.review
+    }
+    reviews
+}
+
+/// Collects matching cleanup items and linked worktrees from a finished `Disk`.
+priv fn collect_rows(mut d: Disk, opts: CliOptions) -> (u64, [Sum; 15], u64, Vec<ItemRow>, u64, Vec<TreeRow>) needs { std.sys.Fs } {
+    let bloat_bytes = d.bloat(0)
+    let sums = d.sums
+    let items_total: u64 = 0
+    let items: Vec<ItemRow> = []
+    for it in d.items {
+        if it.kind == .Tree || it.gone { continue }
+        let bytes = d.bytes(it.node)
+        if bytes == 0 { continue }
+        items_total += 1
+        if opts.worktrees_only { continue }
+        let age = it.age_days(d.now)
+        if bytes < opts.min_bytes || age < opts.min_age { continue }
+        if opts.categories != 0 && (opts.categories & it.kind.bit()) == 0 { continue }
+        if opts.limit > 0 && items.len() >= opts.limit { continue }
+        let path = usual_path(d.path(it.node))
+        let safe_linux = !std.os.linux() || safe_linux_path(path)
+        let can_trash = d.can_trash(it.node) && safe_linux
+        items.push(ItemRow { path, kind: it.kind, title: title(d, it), bytes, age_days: age, can_trash })
+    }
+    // Use `Disk.measure` for worktrees so nested worktrees covered by a parent are deduplicated
+    // with the exact same rule as the window.
+    d.measure(Filters { trees: true }, 0)
+    let trees_total: u64 = 0
+    let trees: Vec<TreeRow> = []
+    let include_trees = opts.worktrees_only || opts.categories == 0 || (opts.categories & Kind.Tree.bit()) != 0
+    for it in d.items {
+        if it.kind != .Tree || !it.matched || it.gone { continue }
+        let bytes = d.bytes(it.node)
+        if bytes == 0 { continue }
+        trees_total += 1
+        if !include_trees { continue }
+        let age = it.age_days(d.now)
+        if bytes < opts.min_bytes || age < opts.min_age { continue }
+        if opts.limit > 0 && trees.len() >= opts.limit { continue }
+        trees.push(TreeRow { path: usual_path(d.path(it.node)), bytes, age_days: age })
+    }
+    (bloat_bytes, sums, items_total, move items, trees_total, move trees)
+}
+
+/// Renders a finished `Disk` scan as a TOML v1.0 document.
+pub fn format_toml(mut d: Disk, opts: CliOptions, read_ms: u64, finish_ms: u64) -> str needs { std.tasks.Tasks, std.os.Libc, std.sys.Process, std.sys.Fs } {
+    let (bloat_bytes, sums, items_total, items, trees_total, trees) = collect_rows(mut d, opts)
+    let reviews: Vec<Review> = if opts.check_worktrees { review_trees(trees, opts.online) } else { [] }
+    let basis = if std.os.target_os() == 2 { "logical" } else { "allocated" }
+    let display_root = if std.os.target_os() == 1 && d.root == "/System/Volumes/Data" { "/" } else { usual_path(d.root) }
+    let out = ""
+    out.push("root = ${toml_str(display_root)}\n")
+    out.push("size_basis = ${toml_str(basis)}\n")
+    out.push("files = ${d.files}\n")
+    out.push("nodes = ${d.nodes.len()}\n")
+    out.push("denied = ${d.denied}\n")
+    out.push("incomplete = ${bool_text(d.nodes[0].incomplete)}\n")
+    out.push("bytes = ${d.bytes(0)}\n")
+    out.push("bloat_bytes = $bloat_bytes\n")
+    out.push("items_total = $items_total\n")
+    out.push("worktrees_total = $trees_total\n")
+    out.push("read_ms = $read_ms\n")
+    out.push("finish_ms = $finish_ms\n")
+    if !opts.worktrees_only {
+        for k in KINDS {
+            let s = sums[k.ix()]
+            if s.count == 0 { continue }
+            out.push("\n[[category]]\n")
+            out.push("kind = ${toml_str(k.slug())}\n")
+            out.push("label = ${toml_str(k.label())}\n")
+            out.push("bytes = ${s.bytes}\n")
+            out.push("count = ${s.count}\n")
+        }
+        for row in items {
+            out.push("\n[[item]]\n")
+            out.push("path = ${toml_str(row.path)}\n")
+            out.push("kind = ${toml_str(row.kind.slug())}\n")
+            out.push("label = ${toml_str(row.kind.label())}\n")
+            out.push("title = ${toml_str(row.title)}\n")
+            out.push("bytes = ${row.bytes}\n")
+            out.push("age_days = ${row.age_days}\n")
+            out.push("can_trash = ${bool_text(row.can_trash)}\n")
+        }
+    }
+    for ix in 0..trees.len() {
+        let row = trees[ix]
+        out.push("\n[[worktree]]\n")
+        out.push("path = ${toml_str(row.path)}\n")
+        out.push("bytes = ${row.bytes}\n")
+        out.push("age_days = ${row.age_days}\n")
+        if opts.check_worktrees && ix < reviews.len() {
+            let r = reviews[ix]
+            out.push("branch = ${toml_str(r.branch)}\n")
+            out.push("local = ${toml_str(r.local)}\n")
+            out.push("remote = ${toml_str(r.remote)}\n")
+            out.push("pr = ${toml_str(r.pr)}\n")
+            out.push("verdict = ${toml_str(r.verdict)}\n")
+            if !r.git_dir.is_empty() { out.push("git_dir = ${toml_str(r.git_dir)}\n") }
+        }
+    }
+    out
+}
+
+/// `leech [ROOT] --toml [OPTIONS]` scans without a window and writes structured TOML to stdout.
+fn toml_scan(root: str, now: u32, opts: CliOptions) -> u8 needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Stdio, std.sys.Process, std.sys.Fs } {
+    let d = Disk.new(root, now)
+    let scan = Scan.new()
+    defer (move scan).close()
+    let start = std.perf.now_ns()
+    scope {
+        let reader = fork { scan.run(root) }
+        while scan.merge_into(mut d, 1_000_000_000) { let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => break } }
+        reader.join_ok()
+    }
+    let read = std.perf.now_ns()
+    d.finish()
+    let done = std.perf.now_ns()
+    let out = format_toml(mut d, opts, (read - start) / 1_000_000, (done - read) / 1_000_000)
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 1 }
+    0
+}

@@ -7,6 +7,22 @@ pub struct Review {
     remote: str = "Remote state unknown"
     pr: str = "PR not checked"
     verdict: str = "Keep · incomplete checks"
+    git_dir: str = ""
+}
+
+/// Common `.git` directory of a linked worktree, derived from its absolute git dir.
+fn common_git_dir(dir: str) -> str {
+    let norm = std.text.replace(dir, "\\", "/")
+    let marker = "/worktrees/"
+    if norm.len() < marker.len() { return "" }
+    let limit = norm.len() - marker.len()
+    let found: Option<u64> = .None
+    for i in 0..(limit + 1) {
+        if norm[i..(i + marker.len())] == marker { found = .Some(i) }
+    }
+    let .Some(at) = found else { return "" }
+    let base = norm[0..at].clone()
+    if std.os.target_os() == 2 { std.text.replace(base, "/", "\\") } else { base }
 }
 
 priv fn output(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
@@ -75,6 +91,7 @@ fn review_tree(path: str, online: bool) -> Review needs { std.sys.Process, std.s
     let r = Review {}
     let .Some(dir) = git_at(path, ["rev-parse", "--absolute-git-dir"]) else { return r }
     if !dir.contains("/worktrees/") || !(std.sys.Fs.exists("$dir/commondir") ?? false) { return r }
+    r.git_dir = common_git_dir(dir)
     let .Some(head) = git_at(path, ["rev-parse", "--verify", "HEAD"]) else { return r }
     let branch = git_at(path, ["branch", "--show-current"]) ?? ""
     r.branch = if branch == "" { "Detached HEAD" } else { branch.clone() }

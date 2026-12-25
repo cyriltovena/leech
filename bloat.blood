@@ -20,6 +20,22 @@ pub fn Kind.label(k: Kind) -> str {
     }
 }
 
+/// Stable lowercase identifier for machine-readable output and CLI filters.
+pub fn Kind.slug(k: Kind) -> str {
+    match k {
+        .Node => "node", .Rust => "rust", .Web => "web", .Python => "python"
+        .Go => "go", .Java => "java", .Flutter => "flutter", .Cpp => "cpp"
+        .Terraform => "terraform", .Packages => "packages", .Xcode => "xcode", .Models => "models"
+        .Caches => "caches", .Trash => "trash", .Tree => "worktree"
+    }
+}
+
+pub fn kind_from_slug(name: str) -> Option<Kind> {
+    let lower = std.text.ascii_lower_str(name)
+    for k in KINDS { if k.slug() == lower { return .Some(k) } }
+    .None
+}
+
 /// What brings the folder back, as the end of a sentence.
 pub fn Kind.remedy(k: Kind) -> str {
     match k {

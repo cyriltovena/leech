@@ -106,6 +106,6 @@ blood check
 blood lint
 ```
 
-Run `./leech "$HOME" --time` to print scan statistics without opening a window. The optional `--render` mode writes raw BGRA frames to standard output. Use sample folders for recordings because paths and file names are visible.
+Run `./leech "$HOME" --time` to print scan statistics without opening a window. Run `./leech "$HOME" --toml` for a read-only TOML report of cleanup candidates and linked Git worktrees, with optional filters (`--min-size`, `--min-age`, `--kind`, `--limit`, `--worktrees-only`, `--check-worktrees`, `--online`). The optional `--render` mode writes raw BGRA frames to standard output. Use sample folders for recordings because paths and file names are visible.
 
 [MIT license](LICENSE)
