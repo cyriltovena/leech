@@ -105,6 +105,76 @@ test "only a regular cache tag with the specified header identifies a cache" {
     }
 }
 
+test "Cargo target paths stay within the supported project and sibling layouts" {
+    let project = "G:/work/demo"
+    assert declared_target(project, std.bytes.of_str("build.target-dir = 'build out'").view_of()) == Option.Some("G:/work/demo/build out")
+    assert declared_target(project, std.bytes.of_str("[build]\ntarget-dir = '..\\shared'").view_of()) == Option.Some("G:/work/shared")
+    for path in ["../../escape", "D:/external", "sub/cache", "../AppData"] {
+        assert declared_target(project, std.bytes.of_str("build.target-dir = '$path'").view_of()) is .None
+    }
+}
+
+test "Cargo promotion requires a listed Cargo project and ignores missing batches" {
+    let empty = Disk.new("G:/fixture", 0)
+    let orphan = one(99, NONE, 0)
+    orphan.listed[0].marks = CARGO
+    orphan.cargo_targets.push((99, "G:/fixture/cache"))
+    empty.merge(move orphan)
+    empty.finish()
+    assert empty.items.is_empty()
+
+    let d = Disk.new("G:/fixture", 0)
+    let root = one(0, NONE, 0)
+    let dirs = ["cache", "unlisted", "plain", "bare"]
+    for i in 0..dirs.len { root.add_kid((i + 1).to_u32(), std.bytes.of_str(dirs[i]).view_of(), true, 0, 0) }
+    root.add_kid(5, std.bytes.of_str("big.bin").view_of(), false, BIG_FILE, 0)
+    root.listed[0].kids_end = 5
+    for src in [99u32, 2u32, 3u32, 4u32, 5u32] { root.cargo_targets.push((src, "G:/fixture/cache")) }
+    d.merge(move root)
+    for p in [(99u32, CARGO), (3u32, 0u16), (4u32, CARGO | BARE)] {
+        let b = one(p.0, NONE, 0)
+        b.listed[0].marks = p.1
+        d.merge(move b)
+    }
+    let cache = one(1, NONE, 53)
+    cache.listed[0].marks = CACHE_TAG
+    cache.listed[0].cache_tag = true
+    d.merge(move cache)
+    d.finish()
+    assert d.items.len() == 1 && d.items[0].node == 1 && d.items[0].kind == .Caches && !d.items[0].configured
+}
+
+test "omitted Windows volume folders mark enclosing caches incomplete without hiding healthy siblings" {
+    for name in ["$$Recycle.Bin", "$$RECYCLE.BIN", "System Volume Information", "SYSTEM VOLUME INFORMATION"] { assert win_skip_name(name) }
+    for name in [".", "..", "target"] { assert !win_skip_name(name) }
+    for omitted in ["$$Recycle.Bin", "System Volume Information"] {
+        let d = Disk.new("G:/", 0)
+        let root = one(0, NONE, 0)
+        let kids = ["project", "bad-cache", "healthy-cache"]
+        for i in 0..kids.len { root.add_kid((i + 1).to_u32(), std.bytes.of_str(kids[i]).view_of(), true, 0, 0) }
+        root.listed[0].kids_end = 3
+        root.listed[0].skipped = win_skip_name(omitted)
+        d.merge(move root)
+        let project = one(1, NONE, 0)
+        project.listed[0].marks = CARGO
+        for target in ["G:/bad-cache", "G:/healthy-cache"] { project.cargo_targets.push((1, target.clone())) }
+        d.merge(move project)
+        for p in [(2u32, 4u32), (3u32, NONE)] {
+            let c = one(p.0, p.1, if p.0 == 2 { 53 } else { 73 })
+            c.listed[0].marks = CACHE_TAG
+            c.listed[0].cache_tag = true
+            d.merge(move c)
+        }
+        let sub = one(4, NONE, 10)
+        sub.listed[0].skipped = win_skip_name(omitted)
+        d.merge(move sub)
+        d.finish()
+        assert d.denied == 0 && d.nodes[0].role == PROJECT && d.nodes[2].incomplete && !d.nodes[3].incomplete
+        assert d.items.len() == 1 && d.items[0].node == 3 && d.items[0].kind == .Rust && d.items[0].configured
+        assert d.bytes(3) == 73 && d.bloat(0) == 73
+    }
+}
+
 test "a cache is called after the app that owns it" {
     let d = Disk.new("/x", 0)
     for i in 0..3u32 {
@@ -144,6 +214,31 @@ priv fn one(id: u32, kid: u32, loose: u64) -> Batch {
     if kid != NONE { b.add_kid(kid, std.bytes.of_str("f$kid").view_of(), true, 0, 0) }
     b.listed.push(Listed { id, loose, files: 1, newest: 0, marks: 0, kids_at: 0, kids_end: b.kids.len().to_u32(), links_at: 0 })
     b
+}
+
+test "a late batch keeps file identities independent of Cargo hints" {
+    for p in [(false, true), (true, true), (false, false)] {
+        let d = Disk.new("G:/work", 0)
+        let project = one(1, 2, 0)
+        project.listed[0].marks = CARGO
+        project.listed[0].skipped = p.0
+        project.add_kid(3, std.bytes.of_str("log.bin").view_of(), false, BIG_FILE, 0)
+        project.listed[0].kids_end = 2
+        project.file_ids.push((3, EntryId { device: 7, ino: 9, seconds: 11, nanos: 13 }))
+        project.cargo_targets.push((1, "G:/work/f1/f2"))
+        d.merge(move project)
+        d.merge(one(0, 1, 0))
+        let cache = one(2, NONE, 43)
+        cache.listed[0].marks = CACHE_TAG
+        cache.listed[0].cache_tag = p.1
+        d.merge(move cache)
+        d.finish()
+        let id = d.file_ids.get(3) ?? EntryId {}
+        assert id.device == 7 && id.ino == 9 && id.seconds == 11 && id.nanos == 13
+        assert d.denied == 0 && d.items.len() == 1 && d.items[0].node == 2
+        if !p.0 && p.1 { assert d.items[0].kind == .Rust && d.items[0].configured }
+        else { assert d.items[0].kind == .Caches && !d.items[0].configured }
+    }
 }
 
 test "folders that arrive before their parent wait for it" {
@@ -520,6 +615,230 @@ test "GitHub matches the exact commit and refuses other hosts" {
     assert pr_status("abc\tmerged\t12\nabc\topen\t13", "abc") == "Open PR #13"
 }
 
+priv enum MockReply {
+    Ok { stdout: str, stderr: str = "" },
+    Fail { code: u8 = 1, stderr: str = "" },
+    Timeout,
+}
+
+priv fn mock_command_key(cmd: std.sys.Command) -> str {
+    if cmd.program.ends_with("gh") || cmd.program.ends_with("gh.exe") {
+        if cmd.args.len() >= 4 {
+            let parts = cmd.args[3].split("/")
+            if parts.len() > 0 { return "gh:${parts[parts.len() - 1]}" }
+        }
+        return "gh"
+    }
+    let start: u64 = 0
+    for i in 0..cmd.args.len() {
+        if cmd.args[i] == "-C" && i + 2 <= cmd.args.len() {
+            start = i + 2
+            break
+        }
+    }
+    let sub: Vec<str> = []
+    for i in start..cmd.args.len() { sub.push(cmd.args[i].clone()) }
+    std.text.join(sub, " ")
+}
+
+priv layer FakeProcess(move replies: std.Map<str, MockReply>): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let key = mock_command_key(cmd)
+        if replies.lookup(key) is .Some(reply) {
+            match reply {
+                .Ok { stdout, stderr } => std.sys.Output { status: .Code { code: 0 }, stdout, stderr },
+                .Fail { code, stderr } => std.sys.Output { status: .Code { code }, stdout: "", stderr },
+                .Timeout => fail std.sys.io(.TimedOut, cmd.program),
+            }
+        } else {
+            std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "" }
+        }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { let _ = pid; let _ = sig; fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { let _ = code; () }
+}
+
+priv const MOCK_GIT_DIR: str = "/repo/.git/worktrees/side"
+priv const MOCK_HEAD: str = "1111111111111111111111111111111111111111"
+priv const MOCK_STATUS_KEY: str = "status --porcelain=v1 --untracked-files=normal --ignored=matching --ignore-submodules=none"
+
+priv fn merged_worktree_replies() -> std.Map<str, MockReply> {
+    let m: std.Map<str, MockReply> = std.Map.new()
+    m.insert("rev-parse --absolute-git-dir", .Ok { stdout: MOCK_GIT_DIR })
+    m.insert("rev-parse --verify HEAD", .Ok { stdout: MOCK_HEAD })
+    m.insert("rev-parse HEAD", .Ok { stdout: MOCK_HEAD })
+    m.insert("branch --show-current", .Ok { stdout: "side" })
+    m.insert(MOCK_STATUS_KEY.clone(), .Ok { stdout: "" })
+    m.insert("rev-parse --symbolic-full-name @{upstream}", .Ok { stdout: "refs/remotes/origin/side" })
+    m.insert("rev-list --count @{upstream}..HEAD", .Ok { stdout: "0" })
+    m.insert("remote", .Ok { stdout: "origin" })
+    m.insert("remote get-url origin", .Ok { stdout: "https://github.com/org/repo.git" })
+    m.insert("gh:branches-where-head", .Ok { stdout: "" })
+    m.insert("gh:pulls", .Ok { stdout: "$MOCK_HEAD\tmerged\t12" })
+    move m
+}
+
+priv fn run_mock_review(move replies: std.Map<str, MockReply>, online: bool) -> Review fails { std.sys.IoError } {
+    provide { std.sys.Fs = std.sys.MemFs(), std.sys.Process = FakeProcess(move replies) } {
+        std.sys.Fs.make_dir_all(MOCK_GIT_DIR)?
+        std.sys.Fs.write("$MOCK_GIT_DIR/commondir", [46, 46])?
+        review_tree("/work/side", online)
+    }
+}
+
+test "Linux git checks resolve env and git through PATH without --no-lazy-fetch" {
+    let cmd = git_command("/work/side", ["status"])
+    assert cmd.args.contains("--no-optional-locks") && cmd.args.contains("status")
+    if std.os.linux() {
+        assert cmd.program == "env"
+        assert cmd.args.len() >= 4
+        assert cmd.args[0] == "GIT_NO_LAZY_FETCH=1"
+        assert cmd.args[1] == "GIT_ALLOW_PROTOCOL="
+        assert cmd.args[2] == "git"
+        assert !cmd.args.contains("--no-lazy-fetch")
+    } else if std.os.target_os() == 1 {
+        assert cmd.program == "/usr/bin/env"
+        assert cmd.args[2] == "/usr/bin/git"
+        assert !cmd.args.contains("--no-lazy-fetch")
+    } else if std.os.target_os() == 2 {
+        assert cmd.program == "C:\\Program Files\\Git\\cmd\\git.exe"
+        assert cmd.args[0] == "--no-lazy-fetch"
+    } else {
+        assert false
+    }
+}
+
+test "failed branch check stays unknown and never reports detached HEAD or merged removal" {
+    let merged = run_mock_review(merged_worktree_replies(), true)?
+    assert merged.branch == "side" && merged.local == "Clean" && merged.pr == "Merged PR #12"
+    assert merged.verdict == "Review for removal · merged"
+
+    let failed = merged_worktree_replies()
+    failed.insert("branch --show-current", .Fail { code: 128 })
+    let r_fail = run_mock_review(move failed, true)?
+    assert r_fail.branch == "Unknown branch" && r_fail.verdict == "Keep · incomplete checks"
+
+    let timed_out = merged_worktree_replies()
+    timed_out.insert("branch --show-current", .Timeout)
+    let r_timeout = run_mock_review(move timed_out, false)?
+    assert r_timeout.branch == "Unknown branch" && r_timeout.verdict == "Keep · incomplete checks"
+
+    let detached = merged_worktree_replies()
+    detached.insert("branch --show-current", .Ok { stdout: "" })
+    let r_detached = run_mock_review(move detached, true)?
+    assert r_detached.branch == "Detached HEAD" && r_detached.verdict == "Keep · detached HEAD"
+}
+
+test "failed remote checks report unknown origin instead of no GitHub origin" {
+    let remote_fail = merged_worktree_replies()
+    remote_fail.insert("remote", .Fail { code: 128 })
+    let r1 = run_mock_review(move remote_fail, true)?
+    assert r1.pr == "GitHub origin unknown" && r1.verdict == "Keep · incomplete checks"
+
+    let remote_timeout = merged_worktree_replies()
+    remote_timeout.insert("remote", .Timeout)
+    let r2 = run_mock_review(move remote_timeout, true)?
+    assert r2.pr == "GitHub origin unknown" && r2.verdict == "Keep · incomplete checks"
+
+    let get_url_fail = merged_worktree_replies()
+    get_url_fail.insert("remote", .Ok { stdout: "upstream\norigin\n" })
+    get_url_fail.insert("remote get-url origin", .Fail { code: 2 })
+    let r3 = run_mock_review(move get_url_fail, true)?
+    assert r3.pr == "GitHub origin unknown" && r3.verdict == "Keep · incomplete checks"
+
+    let get_url_timeout = merged_worktree_replies()
+    get_url_timeout.insert("remote get-url origin", .Timeout)
+    let r4 = run_mock_review(move get_url_timeout, true)?
+    assert r4.pr == "GitHub origin unknown" && r4.verdict == "Keep · incomplete checks"
+
+    let no_origin = merged_worktree_replies()
+    no_origin.insert("remote", .Ok { stdout: "upstream\norigin-backup\nmyorigin" })
+    let r5 = run_mock_review(move no_origin, true)?
+    assert r5.pr == "No GitHub origin" && r5.verdict == "Keep · incomplete checks"
+
+    let empty_remotes = merged_worktree_replies()
+    empty_remotes.insert("remote", .Ok { stdout: "" })
+    let r6 = run_mock_review(move empty_remotes, true)?
+    assert r6.pr == "No GitHub origin" && r6.verdict == "Keep · incomplete checks"
+
+    let non_github = merged_worktree_replies()
+    non_github.insert("remote get-url origin", .Ok { stdout: "https://gitlab.com/org/repo.git" })
+    let r7 = run_mock_review(move non_github, true)?
+    assert r7.pr == "No GitHub origin" && r7.verdict == "Keep · incomplete checks"
+}
+
+test "git status stderr warnings prevent Clean and merged removal verdicts" {
+    let warn_empty = merged_worktree_replies()
+    warn_empty.insert(MOCK_STATUS_KEY.clone(), .Ok { stdout: "", stderr: "warning: could not open directory 'private/': Permission denied\n" })
+    let r1 = run_mock_review(move warn_empty, true)?
+    assert r1.local != "Clean" && r1.local == "Local state incomplete"
+    assert r1.verdict == "Keep · incomplete checks"
+
+    let warn_ignored = merged_worktree_replies()
+    warn_ignored.insert(MOCK_STATUS_KEY.clone(), .Ok { stdout: "!! build.log\n", stderr: "warning: could not open directory 'private/': Permission denied\n" })
+    let r2 = run_mock_review(move warn_ignored, true)?
+    assert r2.local == "Local state incomplete" && r2.verdict == "Keep · incomplete checks"
+
+    let warn_dirty = merged_worktree_replies()
+    warn_dirty.insert(MOCK_STATUS_KEY.clone(), .Ok { stdout: " M tracked.txt\n", stderr: "warning: could not open directory 'private/': Permission denied\n" })
+    let r3 = run_mock_review(move warn_dirty, true)?
+    assert r3.local == "Local changes or untracked files" && r3.verdict == "Keep · inspect local files"
+
+    let status_fail = merged_worktree_replies()
+    status_fail.insert(MOCK_STATUS_KEY.clone(), .Fail { code: 128 })
+    let r4 = run_mock_review(move status_fail, true)?
+    assert r4.local == "Local state unknown" && r4.verdict == "Keep · incomplete checks"
+}
+
+test "real git worktree checks detached HEAD, missing or non-GitHub origin, and unreadable folders" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leechgitchecks")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let main = "$root/main"
+        let path = "$root/wt"
+        assert run_tool("git", ["init", "-q", main.clone()]) == ""
+        assert run_tool("git", ["-C", main.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"]) == ""
+        assert run_tool("git", ["-C", main.clone(), "worktree", "add", "-qb", "side", path.clone()]) == ""
+
+        // No origin remote configured -> No GitHub origin.
+        let no_origin = review_tree(path, true)
+        assert no_origin.branch == "side" && no_origin.local == "Clean" && no_origin.pr == "No GitHub origin"
+
+        // Non-GitHub origin remote -> No GitHub origin.
+        assert run_tool("git", ["-C", path.clone(), "remote", "add", "origin", "$root/main"]) == ""
+        let non_gh = review_tree(path, true)
+        assert non_gh.pr == "No GitHub origin"
+
+        // Unreadable untracked folder must not be reported Clean (when running non-root on POSIX).
+        let is_root = false
+        if std.os.target_os() != 2 {
+            let id_cmd = std.sys.command("id")
+            std.sys.arg(mut id_cmd, "-u")
+            let uid_out = try { std.sys.Process.run_status(id_cmd)? } catch { std.sys.IoError { .. } => std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "" } }
+            is_root = uid_out.stdout.trim() == "0"
+        }
+        if std.os.target_os() != 2 && !is_root {
+            let locked_dir = "$path/private"
+            std.sys.Fs.make_dir_all(locked_dir)?
+            std.sys.Fs.write("$locked_dir/secret.txt", [115, 101, 99])?
+            assert run_tool("chmod", ["000", locked_dir.clone()]) == ""
+            defer { let _ = run_tool("chmod", ["700", locked_dir.clone()]) }
+            let unreadable = review_tree(path, false)
+            assert unreadable.local != "Clean" && unreadable.local == "Local state incomplete"
+            assert unreadable.verdict == "Keep · incomplete checks"
+        }
+
+        // Real detached HEAD.
+        assert run_tool("git", ["-C", path.clone(), "checkout", "-q", "--detach", "HEAD"]) == ""
+        let detached = review_tree(path, false)
+        assert detached.branch == "Detached HEAD" && detached.verdict == "Keep · detached HEAD"
+    }
+}
+
 test "a cache cannot hide a worktree inside a cleanup action" {
     let d = Disk.new("/x", 1)
     d.merge(one(0, 1, 0))
@@ -533,6 +852,46 @@ test "a cache cannot hide a worktree inside a cleanup action" {
     assert d.bloat(0) == 0 && d.item_at(1).is_none()
     d.measure(Filters { trees: true }, 0)
     assert d.bloat(0) == 2_000_000 && d.item_at(2).is_some()
+}
+
+test "glass colors use the last extension and leave unknown names neutral" {
+    assert file_tint("cut.final.MOV") == file_tint("film.mp4")
+    assert file_tint("film.mp4") != file_tint("film.zip")
+    assert file_tint("photo.JpG") == file_tint("photo.raw")
+    assert file_tint("song.wav") != file_tint("score.pdf")
+    for name in ["README", ".zip", "image.", "archive.zip.part"] {
+        assert file_tint(name) == GLASS
+    }
+}
+
+test "a dry file reflects the pointer without changing its cleanup status" {
+    let a = App { place: "/x", disk: Disk.new("/x", 0) }
+    let b = one(0, NONE, 0)
+    b.add_kid(1, std.bytes.of_str("clip.MOV").view_of(), false, 12000000, 0)
+    b.listed[0].kids_end = 1
+    a.disk.merge(move b)
+    a.resize(1000.0, 700.0)
+    a.grew(false)
+    a.liquid = true
+    assert a.cells.len() == 1 && a.cells[0].tint == file_tint("clip.mp4")
+    a.act(.Hover { x: 120.0, y: 430.0 })
+    assert a.cells[0].light == 1.0 && a.cells[0].contact < 0.25 && a.cells[0].contact_y > 0.75
+    a.act(.Leave)
+    for _ in 0..60u64 { let _ = a.advance(1.0 / 60.0) }
+    assert a.cells[0].light == 0.0 && !a.advance(1.0 / 60.0)
+    assert a.found() == 0 && a.cells[0].level == 0.0 && a.jobs.is_empty()
+}
+
+test "zoom opacity does not trigger a scan wave" {
+    let a = with_item(.Node)
+    a.resize(1000.0, 700.0)
+    let c = a.cells[0]
+    c.seen = 0.5
+    let scan = vessel_mark(c, c.at, 1.0, false, false, 2.0)
+    c.seen = 1.0
+    let zoom = vessel_mark(c, c.at, 0.5, false, false, 2.0)
+    assert scan.fill.a == zoom.fill.a
+    assert scan.border_w > 10.0 && zoom.border_w < 10.0
 }
 
 test "the pointer stirs the liquid under it without a click and the waves settle" {
@@ -568,7 +927,7 @@ test "the cutaway projects and picks the same folder and folds back" {
     assert a.flow.layers.len() == 2
     let m = a.plane(1)
     let (x, y) = m.point(a.flow.layers[1].anchor, a.map_rect())
-    assert a.flow_hit(x, y, false) == Option.Some(2u32)
+    assert a.flow_hit(x, y) == Option.Some(2u32)
     a.act(.ThreeD(false))
     for _ in 0..60u64 { let _ = a.advance(0.02) }
     assert a.flow.spread == 0.0 && a.flow.layers.is_empty()
@@ -598,7 +957,7 @@ test "the file trace respects cleanup filters and never arms a deletion" {
     a.act(.Pause)
     for _ in 0..60u64 { let _ = a.advance(0.02) }
     assert a.flow.clock == 0.0 && a.flow.spread == 1.0
-    a.act(.Press { x: 200.0, y: 200.0 })
+    a.act(.Press { x: 200.0, y: 200.0, gesture: .Select })
     a.act(.Hover { x: 35.0, y: 200.0 })
     a.act(.Release { x: 35.0, y: 200.0 })
     assert a.flow.turn < 0.0 && a.picked.is_none()
@@ -635,7 +994,7 @@ test "the compact window keeps search and both map buttons accessible" {
 
 test "category fill follows relative size even when rows change order" {
     let a = App { place: "/x", disk: Disk.new("/x", 0) }
-    a.flow.enabled = true
+    a.liquid = true
     let node = Kind.Node.ix()
     let rust = Kind.Rust.ix()
     a.disk.sums[node] = Sum { count: 1, bytes: 400 }
@@ -658,7 +1017,9 @@ test "category fill follows relative size even when rows change order" {
 test "category hover stirs one bar and preserves click filtering" {
     let a = with_item(.Node)
     a.picked = .None
+    // macOS reserves space for the drop only when flow is enabled.
     a.flow.enabled = true
+    a.liquid = true
     a.resize(1440.0, 900.0)
     for _ in 0..200u64 { let _ = a.advance(0.016) }
     let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
@@ -673,6 +1034,25 @@ test "category hover stirs one bar and preserves click filtering" {
     assert a.filters.selected(.Node) && a.matches_only && a.results.len() == 1
     for _ in 0..300u64 { let _ = a.advance(0.016) }
     assert a.bars[Kind.Node.ix()].stir == 0.0 && !a.advance(0.016)
+}
+
+test "the category bars fall back to gradients when only the cutaway shader compiles" {
+    let a = with_item(.Node)
+    a.picked = .None
+    a.flow.enabled = true
+    a.resize(1440.0, 900.0)
+    for _ in 0..200u64 { let _ = a.advance(0.016) }
+    assert a.bars[Kind.Node.ix()].share == 0.0
+    let sh = ui.Window.headless(.Dark)
+    let flat = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let _ = flat.step_with(a, mut sh, ui.OutlineText {}, draw)
+    flat.input_with(mut a, .Move { x: 1260.0, y: 370.0 }, draw, test_action)
+    assert a.bars[Kind.Node.ix()].stir == 0.0
+    // The gradient is a node of its own. The liquid bar is paint on the row.
+    a.liquid = true
+    let liquid = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let _ = liquid.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert flat.node_count() > liquid.node_count()
 }
 
 test "This Mac clears the 3D file path at the root and inside a folder" {
@@ -887,10 +1267,10 @@ test "Mac file selection reviews individual files and only subtracts successful 
         let first = a.cells[0].node
         let second = a.cells[1].node
         assert a.disk.file_ids.get_view(first).is_some()
-        assert a.can_select_file(first)
+        assert a.can_select_item(first)
         let before = a.disk.bytes(0)
         let keep = a.disk.bytes(second)
-        a.act(.ToggleFile(first))
+        a.act(.ToggleItem(first))
         assert a.bulk.nodes.is_empty()
         let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
         let sh = ui.Window.headless(.Dark)
@@ -899,9 +1279,9 @@ test "Mac file selection reviews individual files and only subtracts successful 
             scene.input_with(mut a, .Down { x: point.0, y: point.1 }, draw, test_action)
             scene.input_with(mut a, .Up { x: point.0, y: point.1 }, draw, test_action)
         }
-        assert a.selecting_files() && a.bulk.nodes.len() == 1 && a.bulk.nodes[0] == first
+        assert a.selecting_items() && a.bulk.nodes.len() == 1 && a.bulk.nodes[0] == first
         let r = a.cells[1].at
-        let pick = Msg.Press { x: r.x + 5.0, y: r.y + 5.0 }
+        let pick = Msg.Press { x: r.x + 5.0, y: r.y + 5.0, gesture: .Extend }
         a.act(pick)
         assert a.bulk.nodes.len() == 2 && a.bulk_size() == before
         a.act(.MoveBulk)
@@ -920,10 +1300,10 @@ test "Mac file selection reviews individual files and only subtracts successful 
             scene.input_with(mut a, .Up { x: point.0, y: point.1 }, draw, test_action)
         }
         assert a.bulk.pending == 2 && a.jobs.len() == 2
-        let .Trash { path, identity, file, .. } = a.jobs[0] else { assert false; return }
-        assert file && same_entry(path, identity, file)
+        let .Trash { path, identity, target: .File, .. } = a.jobs[0] else { assert false; return }
+        assert same_entry(path, identity, true)
         assert !same_entry(path, identity, false)
-        assert !same_entry(path, EntryId { nanos: identity.nanos + 1, ..identity }, file)
+        assert !same_entry(path, EntryId { nanos: identity.nanos + 1, ..identity }, true)
         assert personal_path(path, home)
         assert !personal_path(path, "$home/other")
         assert run_tool("ln", ["-s", root.clone(), "$home/alias"]) == ""
@@ -932,7 +1312,7 @@ test "Mac file selection reviews individual files and only subtracts successful 
         assert !personal_path(path, home)
         assert run_tool("mv", [path.clone(), "$root/old"]) == ""
         assert run_tool("ln", ["-s", "$root/old", path.clone()]) == ""
-        assert !same_entry(path, identity, file)
+        assert !same_entry(path, identity, true)
         a.take(.Trashed { node: first, problem: "" })
         a.take(.Trashed { node: second, problem: "changed" })
         assert !a.busy && a.note.contains("1 failed") && a.bulk.nodes.is_empty()
@@ -956,33 +1336,426 @@ test "file cleanup excludes protected paths and drops stale selections" {
         for i in 1..a.disk.nodes.len() {
             let n = i.to_u32()
             if a.disk.below(n) == "/Downloads/file" { file = n }
-            else if a.disk.below(n) != "/package.json" { assert !a.can_select_file(n) }
+            else if a.disk.below(n) != "/package.json" { assert !a.can_select_item(n) }
         }
         assert file != NONE
         assert a.disk.file_ids.get_view(file).is_some()
-        assert a.can_select_file(file)
+        assert a.can_select_item(file)
         assert !a.disk.can_trash(file)
         a.disk.root = "/System/Volumes/Data$root"
-        assert a.can_select_file(file)
+        assert a.can_select_item(file)
         a.home = "$root/another"
-        assert !a.can_select_file(file)
+        assert !a.can_select_item(file)
         a.home = root.clone()
         a.disk.root = root.clone()
         a.filters.trees = true
-        assert !a.can_select_file(file)
+        assert !a.can_select_item(file)
         a.filters.trees = false
         a.picked = .Some(file)
-        a.act(.ToggleFile(file))
+        a.act(.ToggleItem(file))
         a.act(.ReviewBulk)
         a.act(.Search("other"))
         a.act(.MoveBulk)
         assert a.bulk.nodes.is_empty() && a.jobs.is_empty()
         a.act(.ResetFilters)
         a.picked = .Some(file)
-        a.act(.ToggleFile(file))
+        a.act(.ToggleItem(file))
         a.act(.ReviewBulk)
         a.disk.remove(file)
         a.act(.MoveBulk)
         assert a.bulk.nodes.is_empty() && a.jobs.is_empty()
+    }
+}
+
+priv fn map_click(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App, r: ui.Rect, mods: u32, t_ns: u64) needs { ui.WindowHost } {
+    let a = ((PAD + r.x + 5.0) * 16.0).to_i32()
+    let b = ((TOP_H + r.y + 5.0) * 16.0).to_i32()
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns }
+        assert sh.route_event_with(ev, mut scene, mut app, draw, test_action)
+        let _ = scene.step_with(app, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+test "one click selects a folder and a second rapid click enters it" {
+    provide { ui.WindowHost } {
+        let a = project_folders()
+        let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+        for c in a.cells.clone() {
+            if c.node != 1 { continue }
+            map_click(mut sh, mut scene, mut a, c.at, 0, 1_000_000_000)
+            assert a.picked == Option.Some(c.node) && a.focus == 0
+            map_click(mut sh, mut scene, mut a, c.at, 0, 2_000_000_000)
+            assert a.picked == Option.Some(c.node) && a.focus == 0
+            map_click(mut sh, mut scene, mut a, c.at, 0, 2_100_000_000)
+        }
+        assert a.picked.is_none() && a.focus == 1 && a.jobs.is_empty()
+    }
+}
+
+test "manual folder review uses exact paths, disjoint selections, Delete and explicit confirmation" {
+    if std.os.target_os() != 1 { return }
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leechpick")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let root = "$home/Downloads"
+        put("$root/Archive/A.mov")?
+        put("$root/Archive/B.mov")?
+        put("$root/Other.zip")?
+        let a = App { place: "~/Downloads", home: home.clone(), disk: read_disk(root) }
+        a.resize(900.0, 640.0)
+        assert a.cells.len() == 4
+        let folder = a.cells[0].node
+        let r = a.cells[0].at
+        let f = a.cells[1].at
+        let z = a.cells[3].at
+        assert a.can_select_item(folder) && !a.disk.can_trash(folder)
+        a.act(.Press { x: f.x + 5.0, y: f.y + 5.0, gesture: .Select })
+        a.act(.Press { x: f.x + 5.0, y: f.y + 5.0, gesture: .Open })
+        assert a.picked == Option.Some(a.cells[1].node) && a.focus == 0
+        let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+        map_click(mut sh, mut scene, mut a, r, 1u32 << ui.engine.BUTTON_SHIFT, 1_000_000_000)
+        assert a.menu && a.picked == Option.Some(folder) && a.jobs.is_empty()
+        a.act(.CopyPath)
+        assert a.copy_path == Option.Some("$root/Archive")
+        a.act(.Press { x: f.x + 5.0, y: f.y + 5.0, gesture: .Extend })
+        assert a.bulk.nodes.len() == 1 && a.note != ""
+        map_click(mut sh, mut scene, mut a, z, ui.engine.mac_mod_bits(ui.Mods { cmd: true }), 2_000_000_000)
+        assert a.bulk.nodes.len() == 2 && a.bulk_size() == a.disk.bytes(0)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+        scene.input_with(mut a, .Key { key: .Backspace }, draw, test_action)
+        assert a.bulk.review && a.jobs.is_empty()
+        a.act(.Press { x: z.x + 5.0, y: z.y + 5.0, gesture: .Select })
+        assert a.bulk.review && a.bulk.nodes.len() == 2
+        a.act(.Up)
+        a.act(.MoveBulk)
+        assert a.jobs.is_empty()
+        a.act(.ReviewBulk)
+        a.act(.MoveBulk)
+        assert a.jobs.len() == 2
+        let .Trash { path, identity, target: .Folder { bytes, files }, .. } = a.jobs[0] else { assert false; return }
+        assert personal_path(path, home)
+        assert same_entry(path, identity, false)
+        assert files == 2
+        assert same_folder(path, identity, bytes, files)
+        let child = a.cells[1].node
+        a.take(.Trashed { node: folder, problem: "" })
+        a.take(.Trashed { node: a.cells[3].node, problem: "unavailable" })
+        assert a.disk.files == 1 && a.disk.bytes(folder) == 0 && !a.can_select_item(child)
+    }
+}
+
+test "manual cleanup blocks protected trees and detects nested checkout changes before Trash" {
+    if std.os.target_os() != 1 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leechguard")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        for name in ["Downloads/Good/inner/file", "Bad/sub/.git/config", "Hidden/.private", "App/Tool.app/file", "Library/old/file", "Hard/file"] {
+            put("$home/$name")?
+        }
+        assert run_tool("ln", ["$home/Hard/file", "$home/second"]) == ""
+        assert run_tool("ln", ["-s", "$home/Downloads", "$home/BadLink"]) == ""
+        assert !personal_path("$home/BadLink/Good", home)
+        let a = App { place: "~", home: home.clone(), disk: read_disk(home) }
+        let good = NONE
+        for i in 1..a.disk.nodes.len() {
+            let node = i.to_u32()
+            if a.disk.below(node) == "/Downloads/Good" { good = node }
+            if a.disk.parent(node) == 0 { assert !a.can_select_item(node) }
+        }
+        assert good != NONE && a.can_select_item(good)
+        let .Trash { path, identity, target: .Folder { bytes, files }, .. } = a.disk.trash_job(good) else { assert false; return }
+        put("$path/inner/.git/config")?
+        assert same_entry(path, identity, false) && !same_folder(path, identity, bytes, files)
+        a.disk.root = "/System/Volumes/Data/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime"
+        a.picked = .Some(good)
+        assert selection_hint(a, good).contains("Xcode")
+        a.act(.ReviewBulk)
+        a.act(.MoveBulk)
+        assert !a.bulk.review && a.jobs.is_empty()
+    }
+}
+
+test "the menu separates Trash from unfiltered cleanup and excludes manual files and worktrees" {
+    let a = with_item(.Node)
+    let d = move a.disk
+    d.measure(Filters { query: "no-such-category" }, 0)
+    assert d.bloat(0) == 0
+    let (cleanup, trash) = d.menu_totals()
+    assert cleanup == 5_000_000 && trash == 0
+    d.items[0].kind = .Trash
+    let (cleanup, trash) = d.menu_totals()
+    assert cleanup == 0 && trash == 5_000_000
+    d.items[0].kind = .Tree
+    d.measure(Filters { trees: true }, 0)
+    let (cleanup, trash) = d.menu_totals()
+    assert cleanup == 0 && trash == 0
+    d.items[0].kind = .Node
+    d.items[0].gone = true
+    let (cleanup, trash) = d.menu_totals()
+    assert cleanup == 0 && trash == 0
+}
+
+test "only This Mac can replace the menu estimate" {
+    let mac = Disk.new(real_root("/"), 0)
+    assert mac.menu_scope() == (std.os.target_os() == 1)
+    if std.os.target_os() == 1 { assert mac.root == "/System/Volumes/Data" }
+    let a = App { place: "~", home: "/Users/me", disk: Disk.new("/Users/me", 0) }
+    a.act(.Rescan)
+    assert !a.disk.menu_scope()
+    assert !Disk.new("/Users/me/Downloads", 0).menu_scope()
+}
+
+test "This Mac totals include caches outside Home and keep Trash separate" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leechmenu")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        put("$root/Users/me/.Trash/old")?
+        put("$root/Users/me/Downloads/manual")?
+        put("$root/Users/me/shop/package.json")?
+        put("$root/Users/me/shop/node_modules/cache")?
+        put("$root/Library/Caches/Shared/data")?
+        let d = read_disk(root)
+        let (cleanup, trash) = d.menu_totals()
+        assert cleanup == d.sums[Kind.Node.ix()].bytes + d.sums[Kind.Caches.ix()].bytes
+        assert cleanup >= 2 * FILE && trash >= FILE
+        put("$root/Users/me/shop/node_modules/.git/config")?
+        let fresh = read_disk(root)
+        let (after, kept) = fresh.menu_totals()
+        assert after == d.sums[Kind.Caches.ix()].bytes && kept == trash
+    }
+}
+
+test "updates show the current changelog and link to the exact stable tag" {
+    let json = r#"{"tag_name":"v1.0.0","body":"<b>Map</b>","html_url":"https://example.org","draft":false,"prerelease":false}"#
+    let release = transfusion.latest("1.0.0", json)?
+    let current = transfusion.Snapshot {
+        status: .Current, release, installation: .Unknown, action: .ShowRelease, progress: .None, http_status: 200
+    }
+    let panel = update_panel(current, false)
+    assert panel.heading == "Leech is up to date" && panel.notes == "<b>Map</b>"
+    assert panel.url == "https://github.com/cyriltovena/leech/releases/tag/v1.0.0"
+    assert !panel.can_opt_in
+    current.installation = .Homebrew(.Unavailable)
+    assert update_panel(current, false).can_opt_in
+    current.release = .None
+    current.status = .Failed(.RateLimit)
+    let error = update_panel(current, false)
+    assert error.detail.contains("limit") && error.notes.is_empty() && error.url.is_empty()
+}
+
+test "updates offer installation only for a matching verified provider" {
+    let json = r#"{"tag_name":"1.0.0","body":null,"draft":false,"prerelease":false}"#
+    let next = transfusion.Snapshot {
+        status: .Available, release: transfusion.latest("0.1.5", json)?,
+        installation: .Homebrew(.Unavailable), action: .ShowRelease, progress: .None, http_status: 200
+    }
+    let brew = update_panel(next, false)
+    assert brew.heading == "Leech 1.0.0 is available" && brew.command == 0 && !brew.can_opt_in
+    assert brew.url == "https://github.com/cyriltovena/leech/releases/tag/1.0.0"
+    next.installation = .Homebrew(.Pinned)
+    let pinned = update_panel(next, false)
+    assert pinned.detail.contains("pinned") && pinned.command == 0 && !pinned.can_opt_in
+    next.installation = .Unknown
+    let manual = update_panel(next, true)
+    assert manual.detail.contains("manually") && manual.command == 0 && manual.url == brew.url
+
+    next.action = .UpgradeFormula
+    assert !installable(next)
+    next.installation = .Homebrew(.Ready)
+    let ready = update_panel(next, false)
+    assert ready.command == INSTALL && ready.can_opt_in && ready.detail.contains("Homebrew")
+    assert update_panel(next, true).command == 0
+    next.action = .Defer
+    assert update_panel(next, false).command == 0
+    next.action = .AskSparkle
+    assert !installable(next)
+    next.installation = .Direct
+    let direct = update_panel(next, false)
+    assert direct.command == INSTALL && direct.can_opt_in && direct.detail.contains("Sparkle")
+    next.action = .UpgradeFormula
+    assert !installable(next)
+}
+
+test "updates require a separate idle restart and retain the release link on failure" {
+    let next = transfusion.Snapshot {
+        status: .Installing, release: transfusion.latest("0.1.5", r#"{"tag_name":"v1.0.0","draft":false,"prerelease":false}"#)?,
+        installation: .Homebrew(.Ready), action: .ShowRelease, progress: .Some(32), http_status: 200
+    }
+    let progress = update_panel(next, false)
+    assert progress.detail.contains("32%") && progress.command == 0
+    next.status = .RestartRequired
+    assert update_panel(next, true).command == 0
+    assert update_panel(next, false).command == RESTART
+    next.status = .Restarting
+    assert update_panel(next, false).command == 0
+    next.status = .Failed(.Relaunch)
+    let failed = update_panel(next, false)
+    assert failed.detail.contains("manually") && failed.command == 0 && !failed.url.is_empty()
+}
+
+test "updates cannot interrupt scans, cleanup confirmation or moves to Trash" {
+    let a = with_item(.Node)
+    assert a.can_restart_for_update()
+    a.checking = .Some(0)
+    assert !a.can_restart_for_update()
+    a.checking = .None
+    a.armed = true
+    assert !a.can_restart_for_update()
+    a.armed = false
+    a.bulk.review = true
+    assert !a.can_restart_for_update()
+    a.bulk.review = false
+    a.bulk.pending = 1
+    assert !a.can_restart_for_update()
+    a.bulk.pending = 0
+    a.busy = true
+    assert !a.can_restart_for_update()
+    a.busy = false
+    a.act(.Rescan)
+    assert a.reading && !a.can_restart_for_update()
+}
+
+test "updates start idle and reject installation or restart without a verified release" {
+    if std.os.target() != .MacOs { return }
+    provide { transfusion.Native } {
+        let config = update_config()
+        config.repo = ""
+        let updater = transfusion.Updater.new(config)
+        assert updater.poll(transfusion.Policy {}).status is .Idle
+        assert updater.check()
+        let failed = updater.poll(transfusion.Policy { busy: false })
+        assert failed.status is .Failed(.Configuration)
+        let panel = update_panel(failed, false)
+        assert panel.command == 0 && !panel.can_opt_in && panel.url.is_empty()
+        assert !updater.install(false) && updater.restart(false) is .Failed(.Configuration)
+    }
+}
+
+test "update checks can retry and keep unsupported, pinned and unavailable copies manual" {
+    if std.os.target() != .MacOs { return }
+    provide { transfusion.Native } {
+        let config = update_config()
+        assert config.probe_formula && config.formula == "cyriltovena/tap/leech"
+        assert config.bundle_id == "com.github.cyriltovena.leech"
+        config.current = "1.0.0"
+        let json = r#"{"tag_name":"v2.0.0","body":"<b>Notes</b>","draft":false,"prerelease":false}"#
+        let idle = transfusion.Policy { busy: false }
+        let sources: Vec<transfusion.Installation> = [.Unknown, .Homebrew(.Pinned), .Homebrew(.Unavailable), .Homebrew(.InspectionFailed)]
+        for source in sources {
+            let u = transfusion.Updater.fixture(config, transfusion.Fixture { body: json.clone(), installation: source })
+            assert u.check() && u.cancel() && u.poll(idle).status is .Cancelled
+            assert u.check()
+            let next = u.poll(idle)
+            let panel = update_panel(next, false)
+            assert next.status is .Available && panel.notes == "<b>Notes</b>" && panel.command == 0
+            assert panel.url == "https://github.com/cyriltovena/leech/releases/tag/v2.0.0"
+            if source is .Homebrew(.InspectionFailed) {
+                assert panel.detail.contains("could not check Homebrew") && !panel.can_opt_in
+            }
+            assert !u.install(false) && u.restart(false) is .NotReady
+        }
+        let bad = transfusion.Updater.fixture(config, transfusion.Fixture { body: "{" })
+        assert bad.check()
+        let invalid = update_panel(bad.poll(idle), false)
+        assert invalid.detail.contains("invalid") && invalid.notes.is_empty() && invalid.url.is_empty()
+        let limited = transfusion.Updater.fixture(config, transfusion.Fixture { body: "", http_status: 429, retry_after_seconds: 300 })
+        assert limited.check()
+        let error = update_panel(limited.poll(idle), false)
+        assert error.detail.contains("300 seconds") && error.notes.is_empty() && error.url.is_empty()
+    }
+}
+
+test "update opt-out cancels a pending automatic check but preserves manual checks and installs" {
+    if std.os.target() != .MacOs { return }
+    provide { transfusion.Native } {
+        let u = transfusion.Updater.fixture(update_config(), transfusion.Fixture {
+            body: r#"{"tag_name":"v2.0.0","draft":false,"prerelease":false}"#,
+            installation: .Homebrew(.Ready)
+        })
+        let automatic = transfusion.Policy { automatic: true, busy: false }
+        let manual = transfusion.Policy { busy: false }
+        assert u.poll(automatic).status is .Checking
+        let cancelled = u.poll(manual)
+        assert cancelled.status is .Cancelled && cancelled.release.is_none() && !u.install(false)
+        assert update_panel(cancelled, false).heading.contains("cancelled")
+        assert u.check() && u.poll(manual).status is .Available
+        assert u.install(false) && u.poll(manual).status is .Installing
+        assert u.poll(manual).status is .RestartRequired
+        let .Homebrew(request) = u.restart(false) else { assert false; return }
+        assert request.finish(true)
+    }
+}
+
+test "updates defer automatic install, respect opt-out and require an idle restart" {
+    if std.os.target() != .MacOs { return }
+    provide { transfusion.Native } {
+        let config = update_config()
+        let fixture = transfusion.Fixture {
+            body: r#"{"tag_name":"v2.0.0","draft":false,"prerelease":false}"#,
+            installation: .Homebrew(.Ready)
+        }
+        let busy = transfusion.Policy { automatic: true, busy: true }
+        let idle = transfusion.Policy { automatic: true, busy: false }
+        let manual = transfusion.Policy { busy: false }
+        let brew = transfusion.Updater.fixture(config, fixture)
+        assert brew.poll(busy).status is .Checking
+        assert brew.poll(busy).action is .Defer && !brew.install(true)
+        assert brew.poll(manual).status is .Available
+        assert brew.poll(idle).status is .Available
+        assert brew.install(false) && !brew.cancel()
+        assert brew.poll(manual).progress is .Some(50)
+        assert brew.poll(manual).status is .RestartRequired && brew.restart(true) is .Vetoed
+        let .Homebrew(cancelled) = brew.restart(false) else { assert false; return }
+        assert brew.restart(false) is .NotReady && !cancelled.finish(false)
+        assert brew.poll(manual).status is .RestartRequired
+        let .Homebrew(interrupted) = brew.restart(false) else { assert false; return }
+        assert brew.poll(busy).status is .RestartRequired
+        let .Homebrew(fresh) = brew.restart(false) else { assert false; return }
+        assert !cancelled.finish(true) && !interrupted.finish(true)
+        assert fresh.finish(true) && !fresh.finish(true)
+        assert brew.poll(manual).status is .Restarting
+
+        fixture.installation = .Direct
+        let direct = transfusion.Updater.fixture(config, fixture)
+        assert direct.poll(busy).status is .Checking
+        assert direct.poll(busy).action is .Defer
+        assert direct.poll(idle).status is .Installing
+        assert direct.poll(manual).progress is .Some(50)
+        assert direct.poll(manual).status is .RestartRequired && direct.restart(true) is .Vetoed
+        assert direct.restart(false) is .Sparkle && direct.poll(idle).status is .Restarting
+    }
+}
+
+test "update failures never authorize quit" {
+    if std.os.target() != .MacOs { return }
+    provide { transfusion.Native } {
+        let idle = transfusion.Policy { busy: false }
+        let outcomes: Vec<transfusion.Outcome> = [.InstallFailure, .SignatureFailure, .RestartFailure]
+        for outcome in outcomes {
+            let u = transfusion.Updater.fixture(update_config(), transfusion.Fixture {
+                body: r#"{"tag_name":"v2.0.0","draft":false,"prerelease":false}"#,
+                installation: if outcome is .SignatureFailure { .Direct } else { .Homebrew(.Ready) }, outcome
+            })
+            assert u.check() && installable(u.poll(idle)) && u.install(false)
+            assert u.poll(idle).progress is .Some(50)
+            let result = u.poll(idle)
+            if outcome is .RestartFailure {
+                assert result.status is .RestartRequired
+                let .Homebrew(request) = u.restart(false) else { assert false; return }
+                assert !request.finish(true)
+                result = u.poll(idle)
+            }
+            assert result.status is .Failed(_) && u.restart(false) is .Failed(_)
+            let panel = update_panel(result, false)
+            assert panel.command == 0 && !panel.url.is_empty()
+        }
     }
 }

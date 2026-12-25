@@ -1,9 +1,23 @@
 # Run from the checkout with the Blood Windows IR in ir-win.
 $ErrorActionPreference = 'Stop'
 $ir = (Resolve-Path ir-win).Path
+# Add custom shader slots to the staged copy of the Blood UI library. The pinned package and the
+# builds for other platforms stay on upstream. Start from the upstream copy on every run.
+$ui = @(Get-ChildItem "$ir/native" -Recurse -Filter d3d12_win.c)
+if ($ui.Count -ne 1) { throw 'Expected one staged copy of the Blood UI library' }
+$ui = $ui[0].Directory.Parent.FullName
+$upstream = "$ir/ui-upstream"
+if (Test-Path $upstream) { Remove-Item $ui -Recurse -Force } else { Move-Item $ui $upstream }
+Copy-Item $upstream $ui -Recurse
+# A checkout can convert the patch to CRLF. The staged sources use LF.
+$patch = [IO.File]::ReadAllText((Resolve-Path tools/blood-ui-windows-materials.patch).Path).Replace("`r`n", "`n")
+[IO.File]::WriteAllText("$ir/ui.patch", $patch)
+$target = [IO.Path]::GetRelativePath($PWD.Path, $ui).Replace('\', '/')
+git -c core.autocrlf=false apply --verbose --directory=$target "$ir/ui.patch"
+if ($LASTEXITCODE -ne 0 -or !(Test-Path "$ui/win/materials.hlsl")) { throw 'The Blood UI patch does not match the staged sources' }
 # Blood's bootstrap script only links the standard library. Add pkg/ui's Win32 libraries.
 $script = Get-Content "$ir/bootstrap.ps1" -Raw
-$libs = 'd3d12 dxgi dwrite dcomp dwmapi imm32 ole32 oleaut32 dxguid user32 gdi32'
+$libs = 'd3d12 dxgi dwrite dcomp dwmapi imm32 ole32 oleaut32 shell32 uuid dxguid user32 gdi32'
 $extra = ($libs.Split(' ') | ForEach-Object { "'-l$_'" }) -join ' '
 $marker = 'blood0.res @sysLibs'
 if (!$script.Contains($marker)) { throw 'Unknown Blood link command' }
@@ -66,11 +80,46 @@ if ($partial -notmatch '1 linked worktrees') { throw 'Worktree not recognized' }
     if ((Get-Content "$ir/cargo-case.txt" -Raw) -notmatch '(?m)^\s*15 B\t4\tRust builds\s*$') { throw 'Cargo name case or manifest type changed the scan totals' }
 }
 
+# A shared target only changes the label of an existing tagged cache.
+& {
+    $sample = Join-Path $ir ("leech-cargo-config-" + [guid]::NewGuid())
+    $tag = 'Signature: 8a477f597d28d172789f06886806bc55'
+    foreach ($dir in 'project/.cargo','project/target','other-project/.cargo','shared-cache','other-cache','bad-dir/CACHEDIR.TAG','bad-empty','bad-sig','AppData') {
+        $null = New-Item -ItemType Directory -Force -Path "$sample/$dir"
+    }
+    foreach ($f in @(
+        @('project/Cargo.toml', '[workspace]'), @('other-project/Cargo.toml', '[package]'), @('project/target/a', 'a'),
+        @('project/.cargo/config.toml', 'build.target-dir = "../shared-cache"'), @('other-project/.cargo/config.toml', 'build.target-dir = "../shared-cache"'),
+        @('shared-cache/CACHEDIR.TAG', $tag), @('other-cache/CACHEDIR.TAG', $tag), @('AppData/CACHEDIR.TAG', $tag),
+        @('bad-empty/CACHEDIR.TAG', ''), @('bad-sig/CACHEDIR.TAG', 'Signature: 00000000000000000000000000000000')
+    )) { [IO.File]::WriteAllText("$sample/$($f[0])", $f[1]) }
+    foreach ($b in @(@('shared-cache/a', 10), @('other-cache/b', 30), @('bad-dir/x', 10), @('bad-empty/x', 20))) {
+        [IO.File]::WriteAllBytes("$sample/$($b[0])", [byte[]]::new($b[1]))
+    }
+    foreach ($case in @(
+        @('', '', 'configured.txt', '54 B\t2', '189 B\t5', 'Configured target not identified'),
+        @('project/.cargo/config', '[build', 'shared.txt', '54 B\t2', '189 B\t5', 'Shared target must remain identified by another valid project'),
+        @('other-project/.cargo/config', '[build', 'legacy.txt', '1 B\t1', '242 B\t6', 'Ambiguous or invalid declaration must keep both original categories'),
+        @('project/.cargo/config', "build.target-dir = '../bad-dir'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache bad-dir reclassified as a Rust build'),
+        @('project/.cargo/config', "build.target-dir = '../bad-empty'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache bad-empty reclassified as a Rust build'),
+        @('project/.cargo/config', "build.target-dir = '../bad-sig'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache bad-sig reclassified as a Rust build'),
+        @('project/.cargo/config', "build.target-dir = '../AppData'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache AppData reclassified as a Rust build')
+    )) {
+        if ($case[0]) { [IO.File]::WriteAllText("$sample/$($case[0])", $case[1]) }
+        Invoke-LeechTest '--time' "$ir/$($case[2])"
+        $out = Get-Content "$ir/$($case[2])" -Raw
+        if ($out -notmatch "(?m)^\s*$($case[3])\tRust builds\s*$" -or $out -notmatch "(?m)^\s*$($case[4])\tApp caches\s*$") { throw $case[5] }
+    }
+}
+
 # Use the software Direct3D adapter on runners without a physical GPU.
 $env:BLOOD_UI_FORCE_WARP = '1'
 [IO.File]::WriteAllBytes("$sample/video.bin", [byte[]]::new(3000000))
 Invoke-LeechTest '--render 2 2.03 10 120' "$ir/frame.bgra"
 if ((Get-Item "$ir/frame.bgra").Length -lt 1440*900*4) { throw 'Missing offscreen frame' }
+# A scripted scene exits with 6 unless the vessel, halo and cutaway shaders all registered.
+Invoke-LeechTest '--render 3 3.03 10 180 flow' "$ir/flow.bgra"
+if ((Get-Item "$ir/flow.bgra").Length -lt 1440*900*4) { throw 'Missing 3D frame' }
 
 $app = Start-Process $exe -ArgumentList "`"$sample`"" -PassThru
 try {
@@ -78,6 +127,45 @@ try {
     $app.Refresh()
     if (!$app.MainWindowHandle -or !$app.Responding) { throw 'Missing or unresponsive window' }
     Write-Host "Window ready: $($app.MainWindowTitle)"
+    # Invoke the actual header controls. Restrict dialog lookup to this fixture process.
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -Namespace LeechTest -Name Native -MemberDefinition @'
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern System.IntPtr GetWindow(System.IntPtr owner, uint command);
+'@
+    $owner = $app.MainWindowHandle
+    $window = [Windows.Automation.AutomationElement]::FromHandle($owner)
+    function Wait-LeechButton([string]$Name) {
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $element = $window.FindFirst('Descendants', $condition)
+            if ($element -and $element.Current.IsEnabled) { return $element }
+            Start-Sleep -Milliseconds 100
+        } while ($timer.Elapsed.TotalSeconds -lt 15 -and !$app.HasExited)
+        throw "Missing Leech control: $Name"
+    }
+    foreach ($name in @('This PC', 'Folder…')) {
+        $button = Wait-LeechButton $name
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        # The modal picker is an owned popup, not necessarily a desktop UIA child.
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 100
+            $popup = [LeechTest.Native]::GetWindow($owner, 6) # GW_ENABLEDPOPUP
+        } while (($popup -eq [IntPtr]::Zero -or $popup -eq $owner) -and $timer.Elapsed.TotalSeconds -lt 15 -and !$app.HasExited)
+        if ($popup -eq [IntPtr]::Zero -or $popup -eq $owner) {
+            $labels = $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
+            throw "No picker for $name. Leech controls: $($labels -join ', ')"
+        }
+        $dialog = [Windows.Automation.AutomationElement]::FromHandle($popup)
+        if ($dialog.Current.ProcessId -ne $app.Id -or $dialog.Current.ClassName -ne '#32770') {
+            throw "Unexpected popup: $($dialog.Current.ClassName) $($dialog.Current.Name)"
+        }
+        $dialog.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        $null = Wait-LeechButton 'Home'
+        Write-Host "Opened and cancelled $name"
+    }
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
         throw 'The window did not close normally'
     }

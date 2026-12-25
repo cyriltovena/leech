@@ -1,0 +1,164 @@
+namespace leech
+
+/// Also read by scripts/package-macos.sh. The Homebrew binary has no Info.plist.
+priv const VERSION: str = "0.1.9"
+priv const REPO: str = "cyriltovena/leech"
+priv const FORMULA: str = "cyriltovena/tap/leech"
+
+fn App.can_restart_for_update(a: App) -> bool {
+    !a.reading && !a.busy && a.checking.is_none() && !a.armed && !a.bulk.review && a.bulk.pending == 0
+}
+
+fn update_config() -> transfusion.Config {
+    transfusion.Config {
+        repo: REPO, current: VERSION, formula: FORMULA,
+        bundle_id: "com.github.cyriltovena.leech", probe_formula: true
+    }
+}
+
+// Command values shared with the AppKit panel. No release data is a command.
+priv const CHECK: u32 = 1
+priv const CANCEL: u32 = 2
+const INSTALL: u32 = 3
+const RESTART: u32 = 4
+
+struct UpdatePanel {
+    heading: str
+    detail: str
+    notes: str = ""
+    url: str = ""
+    command: u32 = 0
+    can_opt_in: bool = false
+}
+
+fn installable(s: transfusion.Snapshot) -> bool {
+    if !(s.status is .Available) { return false }
+    match s.installation {
+        .Homebrew(.Ready) => s.action is .UpgradeFormula
+        .Direct => s.action is .AskSparkle
+        _ => false
+    }
+}
+
+fn update_panel(s: transfusion.Snapshot, busy: bool) -> UpdatePanel {
+    let p = UpdatePanel { heading: "Leech is up to date", detail: "You have Leech $VERSION." }
+    // A current Homebrew install has a verified receipt but no newer version to probe.
+    p.can_opt_in = (s.status is .Current && (s.installation is .Direct || s.installation is .Homebrew(.Unavailable))) ||
+        (s.status is .Available && (s.installation is .Direct || s.installation is .Homebrew(.Ready)))
+    if s.release is .Some(r) {
+        p.notes = if r.notes.is_empty() { "No release notes." } else { r.notes.clone() }
+        p.url = transfusion.release_url(REPO, r.tag) ?? ""
+    }
+    match s.status {
+        .Cancelled => {
+            p.heading = "Update check cancelled"
+            p.detail = "Choose Check for Updates to try again."
+        }
+        .Checking => {
+            p.heading = "Checking for updates…"
+            p.detail = "Checking GitHub and your installation."
+        }
+        .Available => {
+            if s.release is .Some(r) { p.heading = "Leech ${r.version} is available" }
+            let hint = if s.action is .Defer || (busy && installable(s)) { "Wait for the scan, worktree check or cleanup to finish." }
+                else if installable(s) {
+                    p.command = INSTALL
+                    if s.installation is .Direct { "Sparkle will verify the signed update." }
+                    else { "Homebrew will update this copy of Leech." }
+                } else if s.installation is .Homebrew(.Pinned) { "Homebrew has pinned this version." }
+                else if s.installation is .Homebrew(.InspectionFailed) { "Leech could not check Homebrew. Review the release on GitHub." }
+                else if s.installation is .Homebrew(_) { "The Homebrew update is not available yet." }
+                else { "Review the release on GitHub to update manually." }
+            p.detail.push(" $hint")
+        }
+        .Installing => {
+            p.heading = "Updating Leech…"
+            p.detail = if s.progress is .Some(percent) { "Progress: $percent%" } else { "You can close this panel. Keep Leech open." }
+        }
+        .RestartRequired => {
+            p.heading = "Ready to restart"
+            p.detail = if busy { "Finish the scan, worktree check or cleanup before restarting." }
+                else { p.command = RESTART; "Restart Leech to use the update." }
+        }
+        .Restarting => {
+            p.heading = "Restarting Leech…"
+            p.detail = "Waiting for the update provider."
+        }
+        .Failed(error) => {
+            p.heading = "Couldn’t update Leech"
+            p.detail = match error {
+                .Configuration | .Unsupported => "This copy of Leech cannot check for updates."
+                .RateLimit => {
+                    if s.retry_after_seconds is .Some(seconds) {
+                        let unit = if seconds == 1 { "second" } else { "seconds" }
+                        "GitHub rate limit reached. Try again after $seconds $unit."
+                    } else { "GitHub reached its request limit. Try again later." }
+                }
+                .Response => "GitHub returned invalid release data."
+                .Http => "GitHub returned HTTP ${s.http_status}. Try again later."
+                .Upgrade | .Provider => "The provider could not complete the update. Check the release and try again."
+                .Signature => "The update failed verification. Leech will not install it."
+                .Relaunch => "Leech could not restart. Reopen it manually."
+                _ => "Check your connection and try again."
+            }
+        }
+        .Current => {
+            if s.release is .Some(r) && r.version != VERSION {
+                p.detail.push(" The latest stable release is ${r.version}.")
+            }
+        }
+        _ => {}
+    }
+    p
+}
+
+/// Owned by the map window, across rescans. Only the main thread drives the updater.
+@derive(Copy)
+struct UpdateFlow {
+    updater: transfusion.Updater
+    status: transfusion.Status = .Idle
+    next_ns: u64 = 0
+    busy: bool = true
+}
+
+/// Pass a Homebrew request to the loop that owns the final quit decision.
+fn UpdateFlow.tick(mut flow: UpdateFlow, now: u64, busy: bool) -> Option<transfusion.QuitRequest> needs { Skin, transfusion.Native } {
+    let command = Skin.update_command()
+    let changed = busy != flow.busy && (flow.status is .Available || flow.status is .RestartRequired)
+    if command == 0 && !changed && now < flow.next_ns { return .None }
+    flow.busy = busy
+    let policy = transfusion.Policy { automatic: Skin.auto_updates(), busy }
+    if command == CANCEL && flow.status is .Checking { let _ = flow.updater.cancel() }
+    if command == CHECK && !(flow.status is .Checking || flow.status is .Installing ||
+        flow.status is .RestartRequired || flow.status is .Restarting) {
+        if !flow.updater.check() {
+            Skin.show_update("Couldn’t start the update check", "Try again later.", "", "", 0, false)
+            return .None
+        }
+    }
+    let snapshot = flow.updater.poll(policy)
+    if command == INSTALL && !busy && installable(snapshot) {
+        if !flow.updater.install(busy) {
+            Skin.show_update("Couldn’t start the update", "Check for updates again.", "", "", 0, false)
+            return .None
+        }
+        snapshot = flow.updater.poll(policy)
+    }
+    if command == RESTART && snapshot.status is .RestartRequired {
+        match flow.updater.restart(busy) {
+            .Homebrew(request) => return .Some(request)
+            // Sparkle sends its own quit event. Keep the loop alive until then.
+            .Sparkle | .Failed(_) | .NotReady => { snapshot = flow.updater.poll(policy) }
+            .Vetoed => {}
+        }
+    }
+    flow.status = snapshot.status
+    flow.next_ns = if flow.status is .Checking || flow.status is .Installing || flow.status is .Restarting {
+        now + 250_000_000
+    } else if policy.automatic { now + 60_000_000_000 } else { std.u64.MAX }
+    if !(flow.status is .Idle) {
+        let p = update_panel(snapshot, busy)
+        Skin.show_update(p.heading, p.detail, p.notes, p.url, p.command, p.can_opt_in)
+    }
+    .None
+}

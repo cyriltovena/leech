@@ -2,11 +2,19 @@
 namespace leech
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, Folder, ui.WindowHost, Skin, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, Folder, ui.WindowHost, transfusion.Native, Skin, Volume, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         let win = std.os.target_os() == 2
-        let home = if win { std.text.replace(std.sys.Env.var("USERPROFILE") ?? "C:/", "\\", "/") } else { std.sys.Env.var("HOME") ?? "/" }
-        let root = if args.is_empty() { if win { home.clone() } else { "/" } } else { args[0].clone() }
+        let home = if win { std.text.replace(std.sys.Env.var("USERPROFILE") ?? "", "\\", "/") } else { std.sys.Env.var("HOME") ?? (if std.os.linux() { "" } else { "/" }) }
+        if std.os.target_os() == 1 && args.len() == 1 {
+            if args[0] == "--menu-bar" { return Skin.menu_bar().to_u8() }
+            if args[0] == "--menu-scan" {
+                if home == "/" || !home.starts_with("/") { return 2 }
+                return time_scan(real_root("/"), seconds_now(), true)
+            }
+        }
+        let root = if !args.is_empty() { args[0].clone() } else if win { windows_start(home) }
+            else if std.os.linux() { linux_start(home) } else { "/" }
         if win {
             let cwd = try { std.sys.cwd()? } catch { std.sys.IoError { .. } => home.clone() }
             root = windows_root(root, cwd)
@@ -18,17 +26,19 @@ pub fn main() -> u8 {
         } else if !root.starts_with("/") { root = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", root)) }
         if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return 1 }
         let now = seconds_now()
-        let app = App { place: short_place(root, home), home: home.clone(), whole: root == "/" || win && root.len() == 3 && root.ends_with(":/"), disk: Disk.new(real_root(root), now), space: space_of(root) }
+        let app = App { place: short_place(root, home), home: home.clone(), whole: root == "/" || win && drive_root(root), disk: Disk.new(real_root(root), now), space: space_of(root) }
         if args.len() > 1 && args[1] == "--render" { return leech.shots.run(move app, args.view_of()[2..args.len()]) }
-        if args.len() > 1 && args[1] == "--time" { return time_scan(app.disk.root, now) }
+        if args.len() > 1 && args[1] == "--time" { return time_scan(app.disk.root, now, false) }
         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
         defer (move jobs).release()
         let results: std.sync.Channel<Done> = std.sync.Channel.unbounded()
         defer (move results).release()
+        let closing = std.sync.Atomic.new(false)
         let code: u8 = 0
         scope {
-            let worker = fork { work_off(jobs, results, home) }
+            let worker = fork { work_off(jobs, results, home, closing) }
             code = window(move app, jobs, results)
+            closing.store(true, .Release)
             jobs.close()
             worker.join_ok()
         }
@@ -54,10 +64,11 @@ fn usual_path(path: str) -> str needs { std.sys.Fs } {
 }
 
 pub fn short_place(root: str, home: str) -> str {
+    if home.is_empty() { return root.clone() }
     if root == home { "~" } else if root.starts_with("$home/") { "~${root[home.len()..root.len()]}" } else { root.clone() }
 }
 
-extern service Volume {
+shareable extern service Volume {
     @target(os: "windows") fn free_space(@ptr path: [u16], mut avail: u64, mut total: u64, mut free: u64) -> i32 = "GetDiskFreeSpaceExW"
     @target(os: "linux", os: "macos") fn statfs(path: std.ffi.CStr, @ptr mut out: [u8]) -> i32 = "statfs";
 }
@@ -96,41 +107,56 @@ fn same_entry(path: str, identity: EntryId, file: bool) -> bool needs { std.os.L
     let kind = std.sys.stat_mode(st) & 0xF000
     if file {
         if std.os.target_os() != 1 || kind != 0x8000 || std.sys.stat_nlink(st) != 1 || (std.sys.stat_flags(st) & DATALESS) != 0 { return false }
-    } else if kind != 0x4000 { return false }
+    } else if kind != 0x4000 || (std.os.target_os() == 1 && (std.sys.stat_flags(st) & DATALESS) != 0) { return false }
     let modified = std.sys.stat_mtime(st)
     std.sys.stat_dev(st) == identity.device && std.sys.stat_ino(st) == identity.ino &&
         modified.sec == identity.seconds.to_i64() && modified.nsec == identity.nanos.to_i64()
 }
 
 /// A scan can start inside a checkout or through a symlink. Check the parents
-/// outside the scan too, before acting on a user-selected file.
+/// outside the scan too, before acting on a user-selected path.
 fn personal_path(path: str, home: str) -> bool needs { std.os.Libc } {
-    if home == "/" || !home.starts_with("/") || !path.starts_with("$home/") { return false }
+    if !personal_name(path, home) { return false }
     let st = std.sys.zero_stat()
+    if std.os.lstat_code(home, mut st) != 0 || (std.sys.stat_mode(st) & 0xF000) != 0x4000 { return false }
     let dir = std.path.parent(path) ?? ""
     while dir.starts_with("$home/") {
         if std.os.lstat_code(dir, mut st) != 0 || (std.sys.stat_mode(st) & 0xF000) != 0x4000 { return false }
         if std.os.lstat_code("$dir/.git", mut st) != std.os.ENOENT { return false }
         dir = std.path.parent(dir) ?? ""
     }
-    dir == home
+    dir == home && std.os.lstat_code("$home/.git", mut st) == std.os.ENOENT
 }
 
 /// Runs the slow desktop tools away from the window's thread.
-fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: str) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: str, closing: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, Folder, Volume } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
             .Scan => {}
+            .ListVolumes => { let _ = results.try_send(.Volumes(linux_mounts())) }
+            .Browse { path } => {
+                let result = choose_linux_folder(path, closing)
+                let _ = results.try_send(.Navigated(move result))
+            }
+            .Navigate { path, mount } => {
+                let result = if std.os.target_os() == 2 { windows_location(path) } else { linux_location(path, mount) }
+                let _ = results.try_send(.Navigated(move result))
+            }
             .Check { node, path, online } => {
                 let review = review_tree(usual_path(path), online)
                 let _ = results.try_send(.Checked { node, review })
             }
-            .Trash { node, path, identity, file } => {
-                let target = usual_path(path)
+            .Trash { node, path, identity, target } => {
+                let name = usual_path(path)
+                let valid = match target {
+                    .Cache => same_entry(name, identity, false)
+                    .File => personal_path(name, home) && same_entry(name, identity, true)
+                    .Folder { bytes, files } => personal_path(name, home) && same_folder(name, identity, bytes, files) && personal_path(name, home)
+                }
                 let problem = if std.os.target_os() == 2 { "Use File Explorer to review this folder." }
-                    else if (!file || personal_path(target, home)) && same_entry(target, identity, file) { trash_path(target) }
-                    else { "Item changed or inaccessible. Rescan before cleanup." }
+                    else if valid { trash_path(name) }
+                    else { "Item changed or protected. Rescan before cleanup." }
                 let _ = results.try_send(.Trashed { node, problem })
             }
             .Reveal { path } => {
@@ -155,13 +181,7 @@ fn trash_path(path: str) -> str needs { std.sys.Process } {
 
 fn reveal_path(path: str) needs { std.sys.Process, std.sys.Fs } {
     if std.os.target_os() == 1 { let _ = run_tool("/usr/bin/open", ["-R", usual_path(path)]); return }
-    if !std.os.linux() || !path.starts_with("/") { return }
-    // xdg-open cannot select the item. Open only its containing directory, not the item
-    // itself. Keep a trailing slash so a non-directory cannot be opened as a file.
-    let parent = std.path.parent(path) ?? "/"
-    if parent.contains("�") { return }
-    let dir = if parent.ends_with("/") { parent.clone() } else { "$parent/" }
-    let _ = run_tool("xdg-open", [dir])
+    if std.os.linux() { linux_reveal(path) }
 }
 
 /// Runs a desktop tool with an argument vector and returns what went wrong, or nothing.
@@ -177,9 +197,10 @@ fn run_tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
 }
 
 /// `leech ROOT --time` prints how long a scan takes, without a window.
-fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, Folder, std.sys.Stdio } {
+fn time_scan(root: str, now: u32, menu: bool) -> u8 needs { std.sys.Env, std.tasks.Tasks, std.os.Libc, Folder, std.sys.Stdio, Skin } {
     let d = Disk.new(root, now)
     let scan = Scan.new()
+    scan.linux_environment()
     defer (move scan).close()
     let start = std.perf.now_ns()
     scope {
@@ -189,6 +210,7 @@ fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, Fo
     }
     let read = std.perf.now_ns()
     d.finish()
+    if menu && std.os.target_os() == 1 { return save_summary(d) }
     let done = std.perf.now_ns()
     let out = "${count_text(d.files)} files, ${count_text(d.nodes.len())} nodes, ${count_text(d.denied)} private, ${size_text(d.bytes(0))}, ${size_text(d.bloat(0))} bloat in ${d.items.len() - d.trees.len()} items\nread ${(read - start) / 1_000_000} ms, finish ${(done - read) / 1_000_000} ms\n"
     if std.os.target_os() == 2 { out.push("Sizes are logical file lengths, not estimates of space freed.\n") }
@@ -198,69 +220,140 @@ fn time_scan(root: str, now: u32) -> u8 needs { std.tasks.Tasks, std.os.Libc, Fo
     0
 }
 
+/// Use the finished candidate list. Map filters, worktrees and personal
+/// selections must never change the menu estimate.
+fn Disk.menu_totals(d: Disk) -> (u64, u64) {
+    let (cleanup, trash) = (0u64, 0u64)
+    for it in d.items {
+        if it.gone || it.inspect_only { continue }
+        if it.kind.drains() { cleanup += d.bytes(it.node) }
+        else if it.kind == .Trash { trash += d.bytes(it.node) }
+    }
+    (cleanup, trash)
+}
+
+/// Only a full data-volume scan can replace the This Mac estimate.
+fn Disk.menu_scope(d: Disk) -> bool {
+    std.os.target_os() == 1 && d.root == real_root("/")
+}
+
+priv fn save_summary(d: Disk) -> u8 needs { Skin } {
+    if !d.menu_scope() || (d.nodes[0].incomplete && d.nodes[0].first == NONE) { return 1 }
+    let (cleanup, trash) = d.menu_totals()
+    Skin.save_summary(cleanup, trash, if d.nodes[0].incomplete { 1 } else { 0 }).to_u8()
+}
+
 /// Shows the window and keeps reading the disk until the user closes it.
-fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> u8 needs { std.sys.Fs, ui.WindowHost, Skin, std.tasks.Tasks, std.os.Libc, Folder } {
+fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost, transfusion.Native, Skin, std.tasks.Tasks, std.os.Libc, Folder } {
     let (w, h) = (1440.0f32, 900.0f32)
     let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 900.0, min_h_pt: 640.0 })
     if !sh.is_open() { return 2 }
     defer sh.close()
     if std.os.target_os() == 1 { Skin.set_dock_icon() }
     load_font(mut sh)
-    let _ = dress(sh)
+    app.liquid = dress(sh)
     app.flow.enabled = dress_flow(sh)
     let scene = ui.Scene.open<Msg>(2048, w, h)
     app.act(.Rescan)
+    let updates = UpdateFlow { updater: transfusion.Updater.new(update_config()) }
     let more = true
-    while more { more = session(mut app, mut sh, mut scene, jobs, results) }
+    while more { more = session(mut app, mut updates, mut sh, mut scene, jobs, results) }
     0
 }
 
 /// One scan and the time until the next one. True when the user asks for another.
-fn session(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { std.sys.Fs, ui.WindowHost, std.tasks.Tasks, std.os.Libc, Folder } {
+fn session(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { std.sys.Env, std.sys.Fs, ui.WindowHost, transfusion.Native, Skin, std.tasks.Tasks, std.os.Libc, Folder } {
     let scan = Scan.new()
+    scan.linux_environment()
     defer (move scan).close()
     let root = app.disk.root.clone()
     let again = false
     app.jobs = []
     scope {
         let reader = fork { scan.run(root) }
-        again = turn(mut app, mut sh, mut scene, scan, jobs, results)
+        loop {
+            match turn(mut app, mut updates, mut sh, mut scene, scan, jobs, results) {
+                .Rescan => { again = true; break }
+                .Close => break
+                .Restart(request) => {
+                    // This is the last veto before unconditional teardown. A rejected
+                    // request expires here and only a new button press can retry.
+                    if request.finish(app.can_restart_for_update()) { break }
+                    updates.next_ns = 0
+                }
+            }
+        }
         scan.cancel()
         reader.join_ok()
     }
     again
 }
 
-fn turn(mut app: App, mut sh: ui.Window, mut scene: ui.Scene<Msg>, scan: Scan, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { std.sys.Fs, ui.WindowHost } {
+@derive(Copy)
+enum TurnExit { Rescan, Close, Restart(transfusion.QuitRequest) }
+
+fn turn(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.Scene<Msg>, scan: Scan, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> TurnExit needs { std.sys.Fs, ui.WindowHost, transfusion.Native, Skin } {
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let started = std.perf.now_ns()
     let last = started
     let moving = true
     loop {
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
-        let open = sh.poll_inputs_with(if moving { 1 } else { 60 }, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut a, move msg, move cmds => a.act(msg); move cmds }
-        if !open { return false }
+        let restarting = updates.status is .Restarting
+        let open = sh.poll_inputs_with(if moving { 1 } else { 60 }, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut a, move msg, move cmds => if !restarting { a.act(msg) }; move cmds }
+        // Sparkle asks AppKit to quit after approval. Recheck work at delivery.
+        if !open && (!restarting || app.can_restart_for_update()) { return .Close }
+        if std.os.target_os() == 1 && std.mem.replace(mut app.menu, false) {
+            let node = app.picked ?? NONE
+            let kind: u32 = if node == NONE { 0 } else if app.disk.is_dir(node) { 2 } else { 1 }
+            match Skin.context_menu(kind, if app.can_review() { 1 } else { 0 }) {
+                1 => { if kind == 2 { app.act(.Go(node)) } }
+                2 => app.act(.Reveal)
+                3 => app.act(.CopyPath)
+                4 => app.act(.ReviewBulk)
+                _ => {}
+            }
+            scene.invalidate()
+        }
         if std.mem.replace(mut app.copy_path, .None) is .Some(path) {
             let _ = sh.clipboard_write(usual_path(path))
         }
+        while results.try_recv() is .Ok(done) {
+            if std.os.target_os() == 1 && done is .Trashed { problem, .. } && problem == "" { Skin.clear_summary() }
+            app.take(move done)
+            scene.invalidate()
+        }
         let again = false
-        for j in std.mem.replace(mut app.jobs, []) { if j is .Scan { again = true } else { let _ = jobs.try_send(j.clone()) } }
-        if again { return true }
-        while results.try_recv() is .Ok(done) { app.take(move done); scene.invalidate() }
+        for j in std.mem.replace(mut app.jobs, []) {
+            if j is .Scan { again = true }
+            else if std.os.target_os() == 2 && j is .Browse { path } {
+                // The native dialog belongs to this window. Validate the result on the worker.
+                app.pick_windows(sh.core.host_handle(), path, jobs)
+                scene.invalidate()
+            } else { let _ = jobs.try_send(j.clone()) }
+        }
+        if again { return .Rescan }
         // Merges for at most a third of a frame, so the map stays smooth while the disk pours in.
         if app.reading {
             app.grew(scan.merge_into(mut app.disk, 5_000_000))
+            if std.os.target_os() == 1 && !app.reading && app.whole { let _ = save_summary(app.disk) }
             app.took = ((std.perf.now_ns() - started).to_f64() / 1.0e9).to_f32()
         }
         let size = scene.vp()
         app.resize(size.w, size.h)
         let now = std.perf.now_ns()
+        if std.os.target_os() == 1 {
+            if updates.tick(now, !app.can_restart_for_update()) is .Some(request) { return .Restart(request) }
+        }
         let dt = std.num.min((now - last).to_f64() / 1.0e9, 0.05).to_f32()
         last = now
         moving = app.advance(dt)
         if moving { scene.invalidate() }
         let kind = scene.step_host_with(app, mut sh, draw)
-        if !(kind is .Idle) { let _ = sh.present(mut scene, kind, scene.wants_frame() || moving) }
+        if !(kind is .Idle) {
+            app.text_image = prepare_text(mut sh, scene, app.text_image)
+            let _ = sh.present(mut scene, kind, scene.wants_frame() || moving)
+        }
         continue()
     }
 }

@@ -4,20 +4,20 @@ let
   arm = pkgs.stdenv.hostPlatform.isAarch64;
   blood = pkgs.llvmPackages.stdenv.mkDerivation {
     pname = "blood";
-    version = "0.0.22";
+    version = "0.0.23";
     src = pkgs.fetchurl {
-      url = "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-${
+      url = "https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-${
         if arm then "arm64" else "x86_64"
       }.tar.gz";
       sha256 =
         if arm then
-          "2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468"
+          "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"
         else
-          "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b";
+          "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a";
     };
     sourceArchive = pkgs.fetchurl {
-      url = "https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.22";
-      sha256 = "1jqg9yfax4ajikpqa42iwbsgckm25dxrr3fyh911gq6cfrh12ppa";
+      url = "https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.23";
+      sha256 = "0c2fd699b09525d0cae2f31167295baea5dd85db3b13fd4337db675c0cb7272c";
     };
     dontUnpack = true;
     dontFixup = true;
@@ -48,15 +48,16 @@ let
           pkgs.cacert
         ];
         outputHashMode = "recursive";
-        outputHash = "sha256-qbcXmrfDfL/abhWmrlpQ/Bqd+kmjXRWbaESzAvJMqas=";
+        outputHash = "sha256-k+nLsBI7OAgTxuKZfwueVd6as89k5TThXZWIOUp1tPQ=";
       }
       ''
         export HOME=$TMPDIR/home XDG_CACHE_HOME=$TMPDIR/cache
-        mkdir -p "$HOME"
+        mkdir -p "$HOME" project
+        cd project
         cp ${./package.blood} package.blood
         cp ${./package.lock} package.lock
         blood pkg fetch
-        mv "$XDG_CACHE_HOME/blood/pkgs" "$out"
+        mv "$XDG_CACHE_HOME/blood/v1/pkgs" "$out"
         rm -rf "$out/git" "$out/ffi-symbols"
       '';
 in
@@ -76,9 +77,9 @@ pkgs.llvmPackages.stdenv.mkDerivation {
   BLOOD_CC = shell.BLOOD_CC;
   buildPhase = ''
     export HOME=$TMPDIR/home XDG_CACHE_HOME=$TMPDIR/cache
-    mkdir -p "$HOME" "$XDG_CACHE_HOME/blood"
-    cp -R ${deps} "$XDG_CACHE_HOME/blood/pkgs"
-    chmod -R u+w "$XDG_CACHE_HOME/blood/pkgs"
+    mkdir -p "$HOME" "$XDG_CACHE_HOME/blood/v1"
+    cp -R ${deps} "$XDG_CACHE_HOME/blood/v1/pkgs"
+    chmod -R u+w "$XDG_CACHE_HOME/blood/v1/pkgs"
     blood pkg fetch --offline
     blood build leech.main --release -o leech
   '';
@@ -88,11 +89,14 @@ pkgs.llvmPackages.stdenv.mkDerivation {
   '';
   installPhase = ''
     install -Dm755 leech $out/bin/leech
+    install -Dm644 ${./LICENSE} $out/share/licenses/leech/LICENSE
+    install -Dm644 ${./tools/blood-ui.LICENSE} $out/share/licenses/leech/Blood-UI.LICENSE
     wrapProgram $out/bin/leech --prefix PATH : ${
       lib.makeBinPath [
         pkgs.git
         pkgs.glib
         pkgs.xdg-utils
+        pkgs.zenity
       ]
     }
   '';

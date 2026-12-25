@@ -2,13 +2,15 @@ Package {
     name: "leech"
     entry: "leech.main"
     ffi: Ffi {
-        symbols: ["blood_mac_register_material", "leech_set_dock_icon", "getattrlistbulk", "statfs", "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "FindFirstFileW", "FindNextFileW", "FindClose", "GetLastError", "GetDiskFreeSpaceExW"]
-        macos: Link { c_sources: ["packaging/dock.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit"] }
+        symbols: ["blood_mac_register_material", "blood_win_register_material", "blood_linux_register_material", "leech_text_image", "leech_set_dock_icon", "leech_context_menu", "leech_update_command", "leech_auto_updates", "leech_show_update", "leech_menu_bar", "leech_save_summary", "leech_clear_summary", "getattrlistbulk", "statfs", "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "FindFirstFileW", "FindNextFileW", "FindClose", "GetLastError", "GetDiskFreeSpaceExW", "leech_pick_folder"]
+        windows: Link { c_sources: ["packaging/folder_windows.c", "packaging/material_windows.c"], libs: ["shell32", "uuid"] }
+        macos: Link { c_sources: ["packaging/text.m", "packaging/dock.m", "packaging/menu.m", "packaging/updates.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit", "ServiceManagement"] }
     }
-    toolchain: "0.0.22"
+    toolchain: "0.0.23"
     deps: [
-        // Custom shaders are newer than the last release of the UI library.
-        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937", path: "pkg/ui/tokens" } }
+        Dep { name: "toml", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937", path: "pkg/toml" } }
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af", path: "pkg/ui/tokens" } }
+        Dep { name: "transfusion", source: .Git { url: "https://github.com/cyriltovena/transfusion.git", tag: "v0.1.0-alpha.9" }, allow_ffi: true, allow_callbacks: ["tf_inspect"] }
     ]
 }

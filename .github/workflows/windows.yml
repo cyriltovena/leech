@@ -6,6 +6,9 @@ on:
       - '*.blood'
       - package.lock
       - tools/windows.ps1
+      - packaging/folder_windows.c
+      - packaging/material_windows.c
+      - tools/blood-ui-windows-materials.patch
       - .github/workflows/windows.yml
   pull_request:
     paths: *windows_paths
@@ -26,8 +29,8 @@ jobs:
           set -eu
           compiler="$RUNNER_TEMP/blood"
           mkdir "$compiler"
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
-          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $compiler/dist.tgz" | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
+          echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $compiler/dist.tgz" | sha256sum -c -
           tar xzf "$compiler/dist.tgz" -C "$compiler"
           export BLOOD_STD_STORE="$compiler/std-store"
           "$compiler/blood" pkg fetch

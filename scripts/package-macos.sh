@@ -16,10 +16,21 @@ exe="$app/Contents/MacOS/Leech"
 if [ "$#" = 1 ]; then
     install -m 755 "$1" "$exe"
 else
-    blood pkg fetch
-    blood build leech.main --release -o "$exe"
+    export BLOOD_CPU=generic MACOSX_DEPLOYMENT_TARGET=15.0
+    blood pkg fetch --frozen
+    blood build leech.main --release --target macos-arm64 -o "$stage/arm64"
+    # Full LTO resolves cross-module references before the Intel linker runs.
+    blood build leech.main --release --target macos-x64 --lto full -o "$stage/x86_64"
+    lipo -create "$stage/arm64" "$stage/x86_64" -output "$exe"
+    lipo "$exe" -verify_arch arm64
+    lipo "$exe" -verify_arch x86_64
 fi
-lipo "$exe" -verify_arch arm64
+# Wrapping an existing single-architecture build is still supported.
+architectures=$(lipo -archs "$exe")
+for arch in $architectures; do
+    case "$arch" in arm64|x86_64) ;; *) echo "Unsupported Mac architecture: $arch" >&2; exit 1 ;; esac
+    test "$(xcrun vtool -arch "$arch" -show-build "$exe" | awk '/platform/ { print $2 }')" = MACOS
+done
 icons="$stage/Leech.iconset"
 mkdir -p "$icons" "$app/Contents/Resources"
 sips -s format png packaging/Leech.svg --out "$stage/master.png" >/dev/null
@@ -33,7 +44,9 @@ for size in 16 32 128 256 512; do
     done
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Leech.icns"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+version=$(sed -n 's/^priv const VERSION: str = "\([0-9][0-9.]*\)"$/\1/p' updates.blood)
+test -n "$version"
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -45,17 +58,20 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>Leech</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleShortVersionString</key><string>0.1.2</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>9</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 PLIST
-plutil -lint "$app/Contents/Info.plist"
+agents="$app/Contents/Library/LaunchAgents"
+mkdir -p "$agents"
+cp packaging/com.github.cyriltovena.leech.menu.plist "$agents/"
+plutil -lint "$app/Contents/Info.plist" "$agents"/*.plist
 codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+codesign --verify --all-architectures --strict "$app"
 if [ -e dist/Leech.app ]; then
     mv dist/Leech.app "$stage/previous.app"
 fi

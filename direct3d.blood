@@ -1,0 +1,411 @@
+/// The shaders of the map for Direct3D on Windows. Keep them in step with the Metal ones in
+/// liquid.blood: `HLSL_MAP` is `SHADER` and `HLSL_FLOW` is `FLOW_SHADER`.
+namespace leech
+
+/// `SHADER` for the Direct3D host of Windows, line for line. The host's quads carry halves packed
+/// in `uint`s, its fragment shaders get the point in `QuadVOut.pt` and blend premultiplied over,
+/// so `halo_fs` adds by returning alpha 0.
+const HLSL_MAP: str = """
+static const float PI2 = 6.28318530718f;
+
+float hash1(float n) { return frac(sin(n * 127.1f) * 43758.5453f); }
+float hash2(float2 p) { return frac(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f); }
+float2 grad2(float2 i) { float a = PI2 * hash2(i); return float2(cos(a), sin(a)); }
+// Gradient noise around 0.5. Value noise would show its square grid in a large vessel.
+float noise2(float2 p) {
+    float2 i = floor(p), f = frac(p);
+    float2 k = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+    float low = lerp(dot(grad2(i), f), dot(grad2(i + float2(1, 0)), f - float2(1, 0)), k.x);
+    float high = lerp(dot(grad2(i + float2(0, 1)), f - float2(0, 1)), dot(grad2(i + float2(1, 1)), f - float2(1, 1)), k.x);
+    return 0.5f + 0.75f * lerp(low, high, k.y);
+}
+float2 turned(float2 p) { return float2(0.8f * p.x + 0.6f * p.y, 0.8f * p.y - 0.6f * p.x); }
+
+// Bends a wave softly before it reaches the lid (up) or the floor (down).
+float held(float s, float up, float down) {
+    float most = max(s < 0.0f ? up : down, 0.01f);
+    return most * tanh(s / most);
+}
+
+// How far the surface at x lies below its level. t is in turns of the 8 second clock, so every
+// wave does a whole number of turns and the clock can wrap.
+float swell(float x, float w, float3 wave, float stir, float seed, float t) {
+    float k = PI2 * 0.5f * x / w;
+    float s = wave.x * cos(k) + wave.y * cos(2.0f * k) + wave.z * cos(3.0f * k);
+    float a = PI2 * t;
+    s += stir * (2.1f * sin(x * 0.043f + 3.0f * a + seed) + 1.3f * sin(x * 0.097f - 5.0f * a + seed * 2.3f) + 0.6f * sin(x * 0.21f + 8.0f * a + seed * 4.1f));
+    return s;
+}
+
+float4 vessel_fs(QuadVOut inp) : SV_Target0 {
+    QuadInst q = quads[inp.iid];
+    float2 pt = inp.pt;
+    float aa = 0.5f / max(scale, 1.0f);
+    float cover = 1.0f;
+    if ((q.flags & 32u) != 0u) { uint slot = q.flags >> 16u; if (slot >= clip_count) discard; cover = clip_coverage(clips[slot], pt, aa); }
+    else if (clipped(q.clip, pt)) discard;
+
+    float4 fill = unpack_f16x4(q.fill), ink = unpack_f16x4(q.second_ink);
+    float alpha = fill.w;
+    float level = fill.x / max(alpha, 1e-4f);
+    float3 wave = float3(fill.y / max(alpha, 1e-4f), fill.z / max(alpha, 1e-4f), ink.x);
+    float stir = ink.y;
+    uint bits = (uint)(ink.z + 0.5f);
+    float seed = (float)(bits & 31u);
+    bool hot = (bits & 32u) != 0u, picked = (bits & 64u) != 0u, group = (bits & 128u) != 0u, rest = (bits & 256u) != 0u, outer = (bits & 512u) != 0u;
+    float time = unpack_f16x4(q.border).x - 1.0f;
+    // A scan arrival has its own flag above the eight-second clock.
+    bool arriving = time >= 9.f;
+    if (arriving) time -= 10.f;
+    float turn = time / 8.0f;
+    bool dry = stir < 0.f;
+    if (dry) level = 0.f;
+
+    float2 size = q.rect.zw, half_size = size * 0.5f;
+    float2 p = pt - q.rect.xy;
+    float small = min(size.x, size.y);
+    float radius = group ? min(outer ? 11.0f : 7.0f, small * 0.2f) : min(7.0f, small * 0.24f);
+    if (dry) radius = min(small * .20f, 14.f);
+    float d = sdf_rrect(p - half_size, half_size, radius, true);
+    float inside = clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
+    cover *= inside * alpha;
+    if (cover <= 0.001f) discard;
+    float inset = max(-d, 0.0f);
+    float fine = smoothstep(9.0f, 34.0f, small);
+
+    // Dark glass: lighter where light falls in at the top left, darker towards the walls.
+    float down = p.y / size.y;
+    float3 c;
+    if (group) {
+        c = lerp(float3(0.0072f, 0.0050f, 0.0055f), float3(0.0052f, 0.0036f, 0.0040f), down);
+        if (hot) c *= 1.7f;
+    } else if (dry) {
+        float3 tint = fill.xyz / max(alpha, 1e-4f);
+        float3 ivory = float3(1.f,.72f,.55f);
+        float light = 0.f, ripple = 0.f;
+        float2 pos = p;
+        float touch = saturate(-stir-1.f);
+        if (touch > 0.f) {
+            float2 delta = p - float2(unpack_f16x4(q.radii).x, wave.z) * size;
+            float dist = length(delta);
+            light = touch * exp(-dist*.016f);
+            ripple = touch * exp(-abs(dist-(1.f-touch)*92.f)*.095f);
+            pos += (5.f*light + 2.8f*ripple)*delta/max(dist,1.f);
+        }
+        float shade = lerp(.84f,1.f,smoothstep(0.f,25.f,inset));
+        c = tint * (.9f-.52f*down) * shade;
+        // Branches fade under labels and disappear on small tiles.
+        float detail = smoothstep(25.f,120.f,small)*smoothstep(15.f,62.f,p.y);
+        if (detail > 0.f) {
+            float2 g = pos * min(.010f,3.2f/small) + seed;
+            float haze = noise2(g);
+            float mist = noise2(turned(g)*2.1f+.6f*haze);
+            float2 v = g + .74f*float2(haze,mist);
+            float trunk = abs(noise2(v*1.52f) + .13f*noise2(v*4.8f) - .56f);
+            float branch = abs(noise2(turned(v)*2.78f) - .46f);
+            float web = exp(-trunk*50.f) + .47f*exp(-branch*72.f)*saturate(1.f-3.8f*trunk);
+            c *= lerp(1.f,.72f+mist*.6f,detail);
+            c += detail * (.018f*exp(-trunk*10.f)+.076f*web) * lerp(ivory, normalize(tint), .45f);
+            c += detail * web * light * ivory * .65f;
+        }
+        float gleam = exp(-.014f*length(p-float2(size.x*.21f,0.f)));
+        c += ivory*(.012f*gleam+.026f*exp(-inset*.27f));
+        c *= .78f+.22f*smoothstep(13.f,52.f,p.y);
+        c += ivory*(.097f*light+.046f*ripple);
+    } else {
+        float tone = 0.80f + 0.40f * hash1(seed + 3.0f);
+        c = lerp(float3(0.0205f, 0.0150f, 0.0160f), float3(0.0085f, 0.0060f, 0.0066f), smoothstep(0.0f, 1.0f, down)) * tone;
+        c *= 0.62f + 0.38f * smoothstep(0.0f, 0.22f * small + 2.0f, inset);
+        c += fine * 0.0065f * exp(-length(p / float2(size.x * 0.55f, size.y * 0.35f + 14.0f)) * 1.6f);
+        if (rest) c *= 0.5f;
+        if (hot) c *= 1.6f;
+    }
+
+    // Width is the measurement. Leave a shallow free surface above it,
+    // including on the largest row, and keep the text band dark.
+    bool bar = (bits & 1024u) != 0u;
+    float limit = 1.f;
+    float lipLight = 0.f;
+    if (bar) {
+        float end = min(size.x, max(3.f, level * size.x));
+        float swing = saturate(min(end, size.x - end) * .14f);
+        float curve = .6f * cos(PI2 * down) + stir * 1.35f * sin(PI2 * (down + turn * 3.f) + seed);
+        float right = end - p.x + swing * curve;
+        limit = smoothstep(-aa, aa, right);
+        lipLight = level > 0.f ? swing * exp(-abs(right) * 1.3f) : 0.f;
+        wave = float3(.8f * sin(seed + PI2 * turn * 2.f), .9f * cos(seed + PI2 * turn * 3.f), .54f);
+        if (level > 0.f) level = .84f;
+    }
+    float3 glass = c;
+    float wet = 0.0f;
+    if (!group && level > 0.0015f) {
+        // The gap that `air` leaves under the lid. A low vessel has none and is full to the brim.
+        float air = size.y < 30.0f ? 0.0f : min(size.y * 0.10f, 24.0f);
+        bool brim = level > 0.985f && air == 0.0f;
+        float top = brim ? -40.0f : max(size.y * (1.0f - level), air);
+        float up = top * 0.85f, below = min((size.y - top) * 0.6f, 60.0f);
+        // The pointer depresses the surface locally. The displaced liquid rises on both sides.
+        float dx = (p.x - unpack_f16x4(q.radii).x * size.x) / clamp(size.x * .11f, 10.f, 48.f);
+        float wake = min(19.f, size.y * .09f) * stir * (1.f - dx * dx) * exp(-.5f * dx * dx);
+        if (bar) {
+            // A short wake spreads out from the pointer, even on a full row.
+            float ripple = sin(abs(dx) * 4.5f - 18.f * turn * PI2) * exp(-abs(dx) * .54f);
+            wake += 2.4f * stir * ripple;
+        }
+        float s = brim ? 0.0f : held(wake + swell(p.x, size.x, wave, stir, seed, turn), up, below);
+        // The far edge of the surface, seen from slightly above.
+        float lip = brim ? 0.0f : min(clamp(size.x * 0.018f + 2.2f, 1.0f, 7.0f), min(up, below));
+        float back = top - lip + (brim ? 0.0f : held(wake * .78f + swell(p.x + 23.0f, size.x, wave * 0.8f, stir * 0.8f, seed + 1.7f, turn), up, below));
+        float front = top + s;
+        back = min(back, front - 0.4f * lip);
+        wet = clamp(0.5f + (p.y - front) / (2.0f * aa), 0.0f, 1.0f);
+        float face = clamp(0.5f + (p.y - back) / (2.0f * aa), 0.0f, 1.0f) * (1.0f - wet);
+
+        float sunk = max(p.y - max(front, 0.0f), 0.0f);
+        float3 fresh = float3(0.86f, 0.018f, 0.030f), rich = float3(0.42f, 0.0040f, 0.014f), deep = float3(0.050f, 0.0009f, 0.0042f);
+        float reach = clamp(size.y * 0.9f, 40.0f, 420.0f);
+        float3 blood = lerp(fresh, rich, smoothstep(0.0f, reach * 0.42f, sunk));
+        blood = lerp(blood, deep, smoothstep(reach * 0.22f, reach, sunk));
+        // Thick in the middle, thin at the glass.
+        float wall = exp(-inset / (3.0f + small * 0.045f));
+        blood = lerp(blood, blood * 0.42f, wall * 0.75f);
+        if (fine > 0.0f) {
+            // Light that the surface bends into moving lines.
+            float2 g = float2(p.x, sunk) * 0.030f + seed;
+            float drift = sin(PI2 * turn) * 0.9f;
+            float n1 = noise2(g * float2(1.0f, 1.7f) + float2(drift, cos(PI2 * turn) * 0.6f));
+            float n2 = noise2(turned(g) * 2.1f + float2(-cos(PI2 * turn) * 0.8f, drift));
+            float ridge = 1.0f - abs(n1 + n2 - 1.0f) * 2.6f;
+            blood += fine * float3(0.60f, 0.040f, 0.035f) * pow(clamp(ridge, 0.0f, 1.0f), 3.0f) * exp(-sunk / (reach * 0.20f)) * 0.62f;
+            // Slow darker clouds in the depth.
+            float2 h2 = turned(float2(p.x, p.y * 1.4f)) * 0.011f + seed * 3.0f + float2(drift * 0.25f, 0.0f);
+            blood *= 1.0f - fine * 0.36f * smoothstep(0.30f, 0.80f, 0.68f * noise2(h2) + 0.32f * noise2(turned(h2) * 2.3f));
+            // Bubbles.
+            [loop] for (int i = 0; i < 5 && stir > 0.03f; i++) {
+                float h = hash1(seed * 7.0f + (float)i * 13.7f), rise = frac(turn * (float)(1u + (uint)i % 3u) + h);
+                float2 at = float2((0.08f + 0.84f * hash1(h * 91.0f)) * size.x + sin(rise * 19.0f + h * 6.0f) * 3.0f, size.y - rise * (size.y - front));
+                float br = 1.1f + 2.4f * hash1(h * 37.0f), dist = length(p - at);
+                float ring = smoothstep(br + 0.7f, br, dist) * (0.25f + 0.75f * smoothstep(br * 0.4f, br, dist));
+                blood += float3(0.75f, 0.16f, 0.13f) * ring * smoothstep(0.03f, 0.3f, stir) * smoothstep(1.0f, 0.9f, rise) * smoothstep(0.0f, 0.06f, rise);
+            }
+        }
+        if (!brim) {
+            // The bright skin just below the surface.
+            blood += float3(0.62f, 0.080f, 0.055f) * exp(-sunk / 2.2f) + float3(0.20f, 0.012f, 0.010f) * exp(-sunk / (9.0f + 8.0f * fine));
+            // The air above it glows.
+            float over = max(back - p.y, 0.0f);
+            c += float3(0.110f, 0.0060f, 0.0072f) * exp(-over / (7.0f + small * 0.05f)) * (1.0f - wet) * smoothstep(0.0f, 0.04f, level);
+        }
+        float across = clamp((p.y - back) / max(front - back, 0.5f), 0.0f, 1.0f);
+        float3 skin = lerp(float3(0.36f, 0.016f, 0.020f), float3(1.0f, 0.215f, 0.150f), across);
+        if (hot) blood *= 1.22f;
+        c = lerp(lerp(c, skin, face), blood, wet);
+        wet = max(wet, face);
+    }
+
+    if (bar && level > 0.f) {
+        float textBand = smoothstep(.16f, .34f, down) * (1.f - smoothstep(.72f, .98f, down));
+        float highlight = .55f + .35f * cos(PI2 * (down + turn * 2.f));
+        c *= 1.f - .54f * textBand;
+        c += float3(.94f, .19f, .12f) * lipLight * highlight;
+        c = lerp(glass, c, limit);
+        wet *= limit;
+    }
+
+    // Reflections on the front of the glass.
+    if (!group && fine > 0.0f) {
+        float streak = smoothstep(3.0f, 7.0f, p.x) * smoothstep(13.0f + size.x * 0.02f, 8.0f, p.x) * smoothstep(5.0f, 30.0f, p.y) * smoothstep(5.0f, 60.0f, size.y - p.y);
+        c += fine * streak * lerp(0.0045f, 0.055f, wet) * float3(1.0f, 0.72f, 0.70f);
+        c += fine * exp(-p.y / 5.0f) * lerp(0.004f, 0.045f, wet) * float3(1.0f, 0.75f, 0.72f);
+    }
+    float rim = clamp(0.5f - (d + 1.0f) / (2.0f * aa), 0.0f, 1.0f);
+    float ring = clamp(inside - rim, 0.0f, 1.0f);
+    float3 edge = lerp(float3(0.056f, 0.040f, 0.042f), float3(0.022f, 0.015f, 0.016f), down);
+    if (group && !outer) edge *= 0.62f;
+    edge = lerp(edge, lerp(float3(1.0f, 0.13f, 0.11f), float3(0.30f, 0.006f, 0.016f), smoothstep(0.0f, 0.9f, down)), wet * 0.85f);
+    if (dry) edge = lerp(edge, c*2.35f + float3(.070f,.045f,.04f),.70f);
+    if (hot) edge = lerp(edge, float3(0.62f, 0.50f, 0.47f), 0.62f);
+    c = lerp(c, edge, ring * (0.35f + 0.65f * smoothstep(4.0f, 14.0f, small)));
+    if (picked) {
+        float band = clamp(0.5f - (d + 2.25f) / (2.0f * aa), 0.0f, 1.0f);
+        c = lerp(c, float3(0.93f, 0.85f, 0.80f), clamp(inside - band, 0.0f, 1.0f));
+    }
+    // A single wave on newly merged cells. Never light settled tiles on a timer.
+    if (arriving && !group && !rest && !bar) {
+        float front = p.y - size.y * (1.0f - alpha);
+        c += (dry ? float3(.09f,.065f,.052f) : float3(.58f,.048f,.035f)) * exp(-abs(front)*0.10f) * (1.0f-alpha);
+    }
+    float4 o = float4(c * cover, cover);
+    o.rgb = ign_dither_srgb(inp.pos.xy, o);
+    return o;
+}
+
+// Light that a full vessel throws on what is around it. Only adds, so it may cross other cells:
+// alpha 0 keeps everything below under premultiplied blending.
+float4 halo_fs(QuadVOut inp) : SV_Target0 {
+    QuadInst q = quads[inp.iid];
+    float2 pt = inp.pt;
+    float cover = 1.0f;
+    if ((q.flags & 32u) != 0u) { uint slot = q.flags >> 16u; if (slot >= clip_count) discard; cover = clip_coverage(clips[slot], pt, 0.25f); }
+    else if (clipped(q.clip, pt)) discard;
+    float2 half_size = q.rect.zw * 0.5f - 34.0f;
+    float d = sdf_rrect(pt - q.rect.xy - q.rect.zw * 0.5f, half_size, 6.0f, false);
+    if (d <= 0.0f || d >= 34.0f) discard;
+    float fall = (exp(-d / 4.5f) * 0.55f + exp(-d / 15.0f) * 0.45f) * smoothstep(34.0f, 14.0f, d);
+    float4 fill = unpack_f16x4(q.fill);
+    float3 hue = fill.y > 0.5f ? float3(0.30f, 0.26f, 0.24f) : float3(0.40f, 0.010f, 0.018f);
+    float3 c = hue * fall * fill.x * cover;
+    c = max(c + ign_dither(inp.pos.xy) * 0.077f, 0.0f);
+    return float4(c, 0.0f);
+}
+"""
+
+/// `FLOW_SHADER` for the Direct3D host of Windows.
+const HLSL_FLOW: str = """
+float4 flow_fs(QuadVOut inp) : SV_Target0 {
+    QuadInst q = quads[inp.iid];
+    float2 pt = inp.pt;
+    float cover = 1.0f;
+    if ((q.flags & 32u) != 0u) {
+        uint slot = q.flags >> 16u;
+        if (slot >= clip_count) discard;
+        cover = clip_coverage(clips[slot], pt, 0.25f);
+    } else if (clipped(q.clip, pt)) discard;
+    float2 size = q.rect.zw, p = pt - q.rect.xy, uv = p / size;
+    float3 data = unpack_f16x4(q.fill).xyz, aux = unpack_f16x4(q.second_ink).xyz;
+    float t = unpack_f16x4(q.border).x - 1.0f;
+    float3 red = float3(.94, .009, .031), light = float3(1, .39, .25), c = (float3)0;
+    if (data.z == -4.0f) {
+        float2 h = (uv - float2(.5, .635)) * float2(1.f, 1.065f);
+        float neck = saturate(-h.y / .65f);
+        float r = .361f * (1.f - smoothstep(0.f, 1.f, neck));
+        float d = h.y < 0.f ? abs(h.x) - r : length(h) - .361f;
+        cover *= 1.f - smoothstep(-.022f, .016f, d);
+        c = lerp(float3(1, .125, .11), float3(.24, .0005, .014), smoothstep(.20f, .93f, uv.y + .23f * h.x));
+        c += float3(.28, .001, .04) * exp(-abs(uv.y - .44f) * 7.f);
+        float arc = abs(length(h) - .245f);
+        c += float3(1.f, .72f, .62f) * (1.f - smoothstep(.011f, .039f, arc))
+             * smoothstep(.04f, .11f, -h.x) * smoothstep(-.15f, -.076f, h.y);
+    } else if (data.z == -2.0f) {
+        // A rounded belly and a taper with a continuous tangent at the equator.
+        float2 h = (uv - float2(.5, .615)) * float2(1.f, 1.145f);
+        float neck = saturate(-h.y / .67f);
+        float radius = .364f * (1.f - neck * neck * (2.14f - 1.14f * neck));
+        float d = h.y < 0.f ? (abs(h.x) - radius) * .85f : length(h) - .364f;
+        d = max(d, -h.y - .67f);
+        cover *= 1.f - smoothstep(-.008f, .008f, d);
+        float edge = max(-d, 0.f);
+        float x = h.x / max(.014f, radius);
+        float level = data.x;
+        float surface = .936f - .896f * level;
+        float swell = min(1.f, min(level, 1.f - level) * 12.f);
+        surface += swell * (.018f * sin(6.7f * uv.x + 3.14159f * t) + .010f * sin(10.f * uv.x - 2.35619f * t) - .026f * x * x);
+        float lip = .041f * sqrt(saturate(1.f - x * x)) * swell;
+        float depth = uv.y - surface;
+        float wet = smoothstep(-.006f, .006f, depth + lip) * step(.0001f, level);
+        float ridge = exp(-abs(depth - lip) * 145.f);
+        float spec = exp(-abs(depth + lip) * 108.f);
+        // Dark translucent glass with a soft reflection on each shoulder.
+        c = float3(.018, .001, .005) + float3(.118, .005, .014) * (.45f + .4f * x);
+        c += float3(.24, .044, .054) * exp(-9.f * edge) * smoothstep(.2f, .72f, -x);
+        float3 wine = lerp(float3(.93, .006, .026), float3(.19, .0009, .009), smoothstep(.0f, .45f, depth));
+        wine += red * .39f * exp(-abs(h.y - .277f) * 14.f);
+        wine *= .54f + .46f * smoothstep(.0f, .096f, edge);
+        float3 face = lerp(float3(1, .039, .055), float3(1, .30, .23), saturate(.48f - x * .48f));
+        wine = lerp(wine, face, 1.f - smoothstep(-.004f, .005f, depth - lip));
+        c = lerp(c, wine + light * (.43f * ridge + .49f * spec), wet);
+        [loop] for (int j = 0; j < 7; j++) {
+            float u0 = (float)j * .618034f;
+            float age = frac(t * .25f + u0);
+            float2 bubble = float2(.5f + .24f * sin(u0 * 18.f + age * 2.f), lerp(.925f, surface + .05f, age));
+            float dist = length((uv - bubble) * size);
+            c += float3(1, .35, .23) * exp(-dist * dist * .88f) * wet * sin(age * 3.14159f);
+        }
+        // Two curved rectangular light sources reflected by the outer glass.
+        float left = smoothstep(.18f, .31f, -h.x + .19f * neck) * smoothstep(.21f, .31f, uv.y) * (1.f - smoothstep(.50f, .57f, uv.y));
+        float right = smoothstep(.1f, .23f, h.x) * smoothstep(.60f, .68f, uv.y) * (1.f - smoothstep(.80f, .85f, uv.y));
+        float shine = exp(-pow(abs(edge - .050f) * 84.f, 2.f)) * left + exp(-pow(abs(edge - .064f) * 82.f, 2.f)) * right;
+        c += float3(1, .72, .64) * shine * .89f;
+        c += float3(.97, .105, .094) * exp(-edge * 112.f);
+        c += float3(.53, .105, .09) * exp(-abs(edge - .029f) * 96.f) * smoothstep(.14f, .34f, h.y);
+    } else if (data.z == -1.0f) {
+        // A single continuous column. The stream widens at both contacts.
+        float y = 1.f - uv.y;
+        float bend = sin(y * 3.141593f);
+        float travel = y + data.y;
+        float phase = frac(t * .5f - data.y * .5f) * 2.f;
+        float beat = exp(-26.f * (y - phase) * (y - phase));
+        float wave = sin(6.28f * travel - 1.57f * t);
+        float drift = bend * (8.f * wave + 4.0f * sin(y * 3.14f + 2.35619f * t));
+        float x = p.x - size.x * .5f - data.x * (smoothstep(0.f, 1.f, y) - .5f) - drift;
+        float w = 7.5f + 1.6f * wave + 10.f * pow(max(0.f, 1.f - bend), 6.f) + 3.f * beat;
+        float edge = abs(x) - w;
+        float side = clamp(x / w, -1.f, 1.f);
+        float body = 1.f - smoothstep(-.4f, .55f, edge);
+        float glow = exp(-max(edge, 0.f) * .13f);
+        float alpha = max(body, glow * .42f);
+        float grain = sin(31.f * travel - 6.283185f * t + sin(8.f * side + 5.f * travel));
+        float3 wine = lerp(float3(.12, .0005, .007), float3(.73, .003, .022), smoothstep(-.9f, .89f, side));
+        wine *= .78f + .15f * grain + .36f * beat;
+        // Two speeds of cells under the surface. The center flows faster.
+        [unroll] for (int j = 0; j < 2; j++) {
+            float row = travel * 9.f - t * (j == 0 ? 4.5f : 3.25f);
+            float seed = floor(row) * 4.11f + (float)j * 2.1f;
+            float2 b = float2(x - w * (.32f * sin(seed + travel * 4.f) + (j == 0 ? -.19f : .21f)), (frac(row) - .5f) * size.y / 9.f);
+            float a = t * 1.570796f + seed;
+            float2 spun = float2(b.x * cos(a) - b.y * sin(a), b.x * sin(a) + b.y * cos(a));
+            spun.y *= 1.33f + .45f * sin(seed + travel * 5.f);
+            float r = length(spun) / (3.75f + 1.1f * sin(seed));
+            float ring = exp(-16.f * (r - .69f) * (r - .69f));
+            float3 cell = red * (.12f + .78f * ring) + light * .29f * ring * smoothstep(.4f, 2.f, -spun.y);
+            wine = lerp(wine, cell, (1.f - smoothstep(.79f, 1.f, r)) * .82f);
+        }
+        float gloss = exp(-abs(side + .69f + .07f * wave) * 16.f) * (.41f + .27f * wave + .2f * beat);
+        wine += float3(1, .46, .31) * gloss + light * .54f * exp(-abs(edge) * 1.8f);
+        c = lerp(red * .68f, wine, body);
+        cover *= alpha * aux.x;
+    } else if (data.z == -3.0f) {
+        float2 pos = (p - size * .5f) * float2(1.f, 2.38f);
+        float r = length(pos);
+        float wave = frac(t * .75f);
+        float ripple = (1.f - wave) * exp(-abs(r - 10.f - wave * 25.f) * .78f);
+        float meniscus = exp(-abs(r - 15.f) * .52f);
+        c = red * (.26f + .66f * smoothstep(-13.f, 13.f, pos.x)) + light * (meniscus + .6f * ripple);
+        cover *= max((1.f - smoothstep(5.f, 15.f, r)) * .35f, max(meniscus, ripple)) * aux.x;
+    } else {
+        uint flags = (uint)data.z;
+        bool active = (flags & 1u) != 0u, hot = (flags & 2u) != 0u, large = (flags & 4u) != 0u;
+        float2 center = p - size * .5f;
+        center.y += aux.z * .5f;
+        float2 dim = data.xy * .5f;
+        float det = 1.f + aux.x * aux.y;
+        float2 local = float2(center.x - aux.x * center.y, center.y + aux.y * center.x) / det;
+        float2 edge = abs(local) - dim;
+        float dist = max(edge.x, edge.y);
+        // Vertical sweep of the roof gives the two visible side faces.
+        float shift = clamp((local.y - dim.y) * det, 0.f, aux.z);
+        if (abs(aux.x) > .001f) shift = max(shift, clamp((-sign(aux.x) * local.x - dim.x) * det / abs(aux.x), 0.f, aux.z));
+        float2 side = abs(local + shift * float2(aux.x, -1.f) / det) - dim;
+        float mask = max(side.x, side.y);
+        if (mask > .55f) discard;
+        cover *= 1.f - smoothstep(-.45f, .55f, mask);
+        if (dist > 0.f && shift > 0.f) {
+            cover = 1.f;
+            c = active ? lerp(float3(.13, .001, .012), red, .43f + .41f * cos(local.x * .028f + t * 1.57f)) : float3(.067, .029, .045);
+            c += light * (active ? .7f : .19f) * exp(-abs(shift - aux.z) * 1.7f);
+        } else {
+            float seed = (float)(flags >> 4u);
+            float tone = .57f + .38f * cos(seed * 2.35f);
+            float swirl = sin(local.x * .025f + sin(local.y * .07f + t * 1.57f) + t * 1.57f + seed);
+            float vein = sin(local.y * .27f + swirl * 2.7f + sin(local.x * .08f - t * 1.57f));
+            c = float3(.052, .031, .047) * (tone + .12f * swirl);
+            if (active) c = red * max(.025f, tone * .62f + .105f * swirl + .072f * vein) + float3(.052, .001, .01);
+            if (large) c = lerp(red, light, .55f + .4f * swirl);
+            if (hot) c += float3(.18, .044, .021);
+            c += (hot ? float3(1, .8, .66) : active ? light : float3(.15, .077, .082)) * exp(-abs(dist) * 1.5f);
+        }
+    }
+    if (data.z >= 0.f) cover *= unpack_f16x4(q.radii).x;
+    return float4(c * cover, cover);
+}
+"""
