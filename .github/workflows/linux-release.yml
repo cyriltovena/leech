@@ -19,13 +19,19 @@ on:
       - scripts/build-linux.sh
       - scripts/package-linux-tarball.sh
       - packaging/**
+      - package.blood
+      - package.lock
+      - tools/blood-ui-linux-materials.patch
+      - tools/linux-smoke.py
       - .github/workflows/linux-release.yml
 
 permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: '0.0.22'
+  BLOOD_VERSION: '0.0.23'
+  # Blood UI needs #embed (Clang 19+); Ubuntu 24.04's default is Clang 18.
+  CLANG_VERSION: '20'
   WGPU_VERSION: 'v29.0.1.1'
   WGPU_LICENSE_MIT_SHA256: 'c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4'
   WGPU_LICENSE_APACHE_SHA256: 'a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9'
@@ -42,13 +48,13 @@ jobs:
           - arch: x86_64
             runner: ubuntu-24.04
             blood_arch: x86_64
-            blood_sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+            blood_sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
             wgpu_arch: x86_64
             wgpu_sha256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
           - arch: arm64
             runner: ubuntu-24.04-arm
             blood_arch: arm64
-            blood_sha256: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+            blood_sha256: d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
             wgpu_arch: aarch64
             wgpu_sha256: 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a
 
@@ -97,7 +103,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ca-certificates \
-            clang \
+            "clang-${CLANG_VERSION}" \
             curl \
             git \
             libdbus-1-dev \
@@ -110,8 +116,9 @@ jobs:
             libxcb-randr0-dev \
             libxcb1-dev \
             libxkbcommon-dev \
-            lld \
+            "lld-${CLANG_VERSION}" \
             mesa-vulkan-drivers \
+            patch \
             pkg-config \
             python3 \
             unzip \
@@ -145,6 +152,8 @@ jobs:
       - name: Build Leech and run Blood tests
         run: |
           set -euo pipefail
+          export CLANG_BIN="/usr/bin/clang-${CLANG_VERSION}"
+          "$CLANG_BIN" --version
           ./scripts/build-linux.sh \
             --blood "$RUNNER_TEMP/blood/blood" \
             --wgpu-prefix "$RUNNER_TEMP/wgpu" \
@@ -168,7 +177,7 @@ jobs:
             --wgpu-notices "$RUNNER_TEMP/wgpu-notices" \
             --out-dir dist
 
-      - name: Smoke-test unpacked tarball with software Vulkan
+      - name: Smoke-test 2D and 3D rendering from the unpacked tarball
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           ARCH: ${{ matrix.arch }}

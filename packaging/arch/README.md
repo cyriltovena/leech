@@ -85,7 +85,7 @@ Defaults enforced by `gh attestation verify` include `--predicate-type https://s
 
 1. Verify the new upstream release tag or commit signature (and, for binary packages, verify the release tarball with `gh attestation verify` and `sha256sum` before trusting its digest).
 2. Review `package.blood` and `package.lock` in case the pinned Blood toolchain version or UI dependency commit changed.
-3. Update `pkgver` and reset `pkgrel=1` in `PKGBUILD`.
+3. Update `pkgver`, `_commit` and, if it changed, `_bloodver`, then reset `pkgrel=1` in `PKGBUILD`.
 4. Refresh integrity checksums with `updpkgsums` (from `pacman-contrib`). Because `updpkgsums` downloads from `source` and accepts whatever it receives, finish step 1 first and inspect `git diff PKGBUILD`.
 5. Run a clean build and lint if `namcap` is installed:
 

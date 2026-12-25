@@ -3,7 +3,7 @@
 #
 # Environment variables (overridden by flags):
 #   BLOOD_BIN      Path or name of the Blood compiler (default: blood)
-#   CLANG_BIN      Path or name of clang (default: clang)
+#   CLANG_BIN      Path or name of clang with C23 #embed support, 19+ (default: clang)
 #   WGPU_PREFIX    Optional prefix with include/webgpu/ and lib/libwgpu_native.so
 #   LEECH_OUT      Output binary path (default: ./leech)
 #   LEECH_RPATH    Optional extra rpath (e.g. '$ORIGIN/../lib' for tarballs)
@@ -100,6 +100,9 @@ fi
 case "$blood_bin" in
     */*) blood_bin="$(abs_path "$blood_bin")" ;;
 esac
+case "$clang_bin" in
+    */*) clang_bin="$(abs_path "$clang_bin")" ;;
+esac
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -112,13 +115,34 @@ require_cmd() {
 
 require_cmd "$blood_bin"
 require_cmd "$clang_bin"
-require_cmd ld.lld
 require_cmd pkg-config
+require_cmd patch
 
 blood_resolved="$(command -v "$blood_bin")"
 blood_resolved="$(realpath "$blood_resolved")"
 clang_resolved="$(command -v "$clang_bin")"
 clang_resolved="$(realpath "$clang_resolved")"
+
+# Blood UI embeds its shaders with #embed, which older Clang releases reject.
+if ! printf '#ifndef __has_embed\n#error no #embed\n#endif\n' | "$clang_resolved" -E -x c - >/dev/null 2>&1; then
+    echo "error: $("$clang_resolved" --version | head -n 1) does not support #embed; set CLANG_BIN to Clang 19 or later" >&2
+    exit 1
+fi
+# Versioned packages install ld.lld beside Clang rather than on PATH.
+require_cmd "$("$clang_resolved" -print-prog-name=ld.lld)"
+
+# Blood names each dependency directory after its locked content hash.
+ui_patch="$repo_root/tools/blood-ui-linux-materials.patch"
+ui_hash="$(awk '$1 == "name:" { ui = ($2 == "\"ui\"") }
+    ui && $1 == "hash:" { gsub(/"|blake3:/, "", $2); print $2; exit }' "$repo_root/package.lock")"
+if ! [[ "$ui_hash" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: could not read the Blood UI hash from package.lock" >&2
+    exit 1
+fi
+if [ ! -r "$ui_patch" ]; then
+    echo "error: missing $ui_patch" >&2
+    exit 1
+fi
 
 # Auto-detect the precompiled std-store next to official Blood release tarballs.
 if [ -z "${BLOOD_STD_STORE:-}" ]; then
@@ -237,12 +261,9 @@ done
 isystem_dirs+=("$stage/include/sysroot")
 
 # Debian/Ubuntu multiarch headers (e.g. /usr/include/x86_64-linux-gnu).
-multiarch="$("$clang_resolved" -print-multiarch 2>/dev/null || true)"
-if [ -z "$multiarch" ] && command -v dpkg-architecture >/dev/null 2>&1; then
-    multiarch="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || true)"
-fi
+multiarch="$(uname -m)-linux-gnu"
 multiarch_real=""
-if [ -n "$multiarch" ] && [ -d "/usr/include/$multiarch" ]; then
+if [ -d "/usr/include/$multiarch" ]; then
     multiarch_real="$(realpath "/usr/include/$multiarch")"
     add_dir_once "/usr/include/$multiarch" "multiarch"
 fi
@@ -293,6 +314,8 @@ write_wrapper() {
         printf '#!/usr/bin/env bash\n'
         printf 'set -euo pipefail\n'
         printf 'real_clang=%q\n' "$clang_resolved"
+        printf 'ui_hash=%q\n' "$ui_hash"
+        printf 'ui_patch=%q\n' "$ui_patch"
         printf 'base_flags=(-Qunused-arguments -nostdinc -DUI_LINUX_HAS_WGPU=1'
         for inc in "${isystem_dirs[@]}"; do
             printf ' -isystem %q' "$inc"
@@ -313,7 +336,13 @@ write_wrapper() {
 ui_flags=()
 filtered_args=()
 compiling_only=0
+ui_patch_root=
 for arg in "$@"; do
+    case "$arg" in
+        */"$ui_hash"/linux/shell_linux.c|*/"$ui_hash"/linux/wgpu_linux.c)
+            ui_patch_root="$(realpath -- "$(dirname -- "$arg")/..")"
+            ;;
+    esac
     case "$arg" in
         -c|-S|-E|-M|-MM|-fsyntax-only)
             compiling_only=1
@@ -344,7 +373,40 @@ if [ "$compiling_only" = "1" ]; then
     link_flags=()
     link_libs=()
 fi
-exec "$real_clang" "${base_flags[@]}" "${ui_flags[@]}" "${link_flags[@]}" "${filtered_args[@]}" "${link_libs[@]}"
+run=(exec)
+if [ -n "$ui_patch_root" ]; then
+    # As in flake.nix, patch only Clang's view. Blood still verifies the original
+    # pinned dependency; neither its mounted sources nor its cache are edited.
+    overlay="$(mktemp -d)"
+    trap 'rm -rf -- "$overlay"' EXIT
+    run=()
+    ui_files=(shell_linux.c ui_linux.h wgpu_linux.c)
+    mkdir "$overlay/linux"
+    for file in "${ui_files[@]}"; do
+        cp "$ui_patch_root/linux/$file" "$overlay/linux/"
+    done
+    chmod u+w "$overlay"/linux/*
+    patch --batch --forward --fuzz=0 --silent -d "$overlay" -p1 < "$ui_patch"
+    json_string() {
+        local s="${1//\\/\\\\}"
+        printf '"%s"' "${s//\"/\\\"}"
+    }
+    {
+        printf '{"version": 0, "use-external-names": false, "roots": [{"type": "directory", "name": '
+        json_string "$ui_patch_root/linux"
+        printf ', "contents": ['
+        sep=
+        for file in "${ui_files[@]}"; do
+            printf '%s{"type": "file", "name": "%s", "external-contents": ' "$sep" "$file"
+            json_string "$overlay/linux/$file"
+            printf '}'
+            sep=', '
+        done
+        printf ']}]}\n'
+    } > "$overlay/overlay.json"
+    ui_flags+=(-ivfsoverlay "$overlay/overlay.json")
+fi
+"${run[@]}" "$real_clang" "${base_flags[@]}" "${ui_flags[@]}" "${link_flags[@]}" "${filtered_args[@]}" "${link_libs[@]}"
 WRAPPER
     } > "$target"
     chmod +x "$target"

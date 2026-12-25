@@ -271,6 +271,9 @@ HEADER
         done
     fi
 
+    printf '\n## Blood UI material patch\n\n'
+    cat "$repo_root/tools/blood-ui.LICENSE"
+
     printf '\n## wgpu-native (bundled `lib/libwgpu_native.so`)\n\n'
     printf 'Source: https://github.com/gfx-rs/wgpu-native\n'
     printf 'License: Dual-licensed under MIT OR Apache-2.0.\n'
