@@ -1,10 +1,12 @@
-# Arch Linux packaging
+# Arch Linux packaging (historical example)
 
-Build and install Leech on Arch Linux using [PKGBUILD](PKGBUILD), which builds with [../../scripts/build-linux.sh](../../scripts/build-linux.sh) and installs the desktop entry from [../../packaging/leech.desktop](../../packaging/leech.desktop).
+The [PKGBUILD](PKGBUILD) pins Leech 0.1.2 and Blood 0.0.22. For current installations, use the [Linux release tarball](../../README.md#linux-release-tarball) when available.
+
+Leech 0.1.9 predates [scripts/build-linux.sh](../../scripts/build-linux.sh). To test the new build path, choose a release that includes the script and follow the [recipe update steps](#update-pkgbuild-for-a-new-release).
 
 The graphical view needs a Vulkan driver and a Wayland or X11 session. On x86-64, Blood 0.0.22 requires x86-64-v3.
 
-## Build and install locally
+## Build the historical example locally
 
 ```sh
 cd packaging/arch

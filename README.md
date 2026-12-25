@@ -74,7 +74,7 @@ python3 tools/linux-smoke.py result/bin/leech
 
 The smoke needs Python 3 and a Vulkan driver. To use Mesa's software driver (Lavapipe), set `VK_DRIVER_FILES` to the path of its `lvp_icd` JSON file before running the script. The script checks scan totals and the 2D cleanup tile, then opens 3D on a second sample and verifies cutaway shading rather than just a complete frame.
 
-## Linux release tarball and Arch Linux
+## Linux release tarball
 
 Prebuilt Linux archives (`leech-<version>-linux-x86_64.tar.gz`, `leech-<version>-linux-arm64.tar.gz`, and `SHA256SUMS-linux`) are published from [Releases](https://github.com/cyriltovena/leech/releases) by the [Linux release workflow](.github/workflows/linux-release.yml). They include the same liquid tiles and 3D view as the Nix build, with the same Vulkan, Wayland or X11, and x86-64-v3 requirements. Install Zenity for the **Folder…** picker.
 
@@ -89,7 +89,7 @@ gh attestation verify "leech-<version>-linux-x86_64.tar.gz" \
   --deny-self-hosted-runners
 ```
 
-On Arch Linux, build and install with `packaging/arch/PKGBUILD`. See [packaging/arch/README.md](packaging/arch/README.md) for local builds, SSH signature verification, and release updates.
+On Arch Linux, use the Linux release tarball above when available. The [Arch PKGBUILD](packaging/arch/README.md) is a historical example pinned to Leech 0.1.2 and Blood 0.0.22.
 
 ## Windows preview
 

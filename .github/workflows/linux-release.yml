@@ -315,10 +315,9 @@ jobs:
               exit 2
               ;;
           esac
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --generate-notes
-          fi
-          gh release upload "$tag" --clobber \
+          # The existing release process owns release creation.
+          gh release view "$tag" >/dev/null
+          gh release upload "$tag" \
             "dist/${X86_TARBALL}" \
             "dist/${X86_TARBALL}.sigstore.json" \
             "dist/${ARM_TARBALL}" \
