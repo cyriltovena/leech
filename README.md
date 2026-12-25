@@ -6,7 +6,15 @@ A native disk explorer written with [Blood](https://github.com/anomalyco/blood).
 
 ## Install with Homebrew
 
-On an Intel or Apple silicon Mac with macOS 15 or later, install Leech and scan your home folder.
+On an Intel or Apple silicon Mac with macOS 15 or later, install the app for Finder and Spotlight.
+
+```sh
+brew install --cask cyriltovena/tap/cyriltovena-leech
+```
+
+The cask installs `Leech.app` in Applications. Quit any previous copy first. Check for an existing app before installation. The app has an ad hoc signature and no Apple notarization. macOS can block the first launch.
+
+For the terminal command, install the formula separately.
 
 ```sh
 brew install cyriltovena/tap/leech
@@ -136,4 +144,4 @@ Run `./leech "$HOME" --time` to print scan statistics without opening a window. 
 
 ## Homebrew release
 
-Run `./scripts/release-macos.sh` on Apple silicon with the pinned Blood toolchain. Set `BLOOD_ROOT` to its install directory if needed. Attach the universal archive and its checksum from `dist/` to the matching stable GitHub release. The tap checks for updates twice an hour.
+Run `./scripts/release-macos.sh` on Apple silicon with the pinned Blood toolchain. Set `BLOOD_ROOT` to its install directory if needed. Attach both universal archives (the CLI and the separate `-app.tar.gz` bundle) and both checksums from `dist/` to the matching stable GitHub release. The tap checks for updates twice an hour.
