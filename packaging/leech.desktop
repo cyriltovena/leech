@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Leech
+GenericName=Disk Usage Explorer
+Comment=Native disk explorer
+Exec=leech %f
+Icon=leech
+Terminal=false
+Categories=System;Filesystem;
+Keywords=disk;storage;space;cleanup;bloat;usage;
+StartupWMClass=leech

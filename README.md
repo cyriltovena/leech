@@ -32,6 +32,23 @@ Linux uses flat tiles. The liquid effects and 3D view require Metal. Scans count
 
 For local development with Blood 0.0.22 already installed, run `nix develop`, then `blood pkg fetch` and `blood test`.
 
+## Linux release tarball and Arch Linux
+
+Prebuilt Linux archives (`leech-<version>-linux-x86_64.tar.gz`, `leech-<version>-linux-arm64.tar.gz`, and `SHA256SUMS-linux`) are published from [Releases](https://github.com/cyriltovena/leech/releases) by the [Linux release workflow](.github/workflows/linux-release.yml). They have the same Vulkan, Wayland or X11, and x86-64-v3 requirements as the Nix build.
+
+Verify the checksum and Sigstore build provenance with the GitHub CLI before running a tarball:
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS-linux
+gh attestation verify "leech-<version>-linux-x86_64.tar.gz" \
+  --repo cyriltovena/leech \
+  --signer-workflow cyriltovena/leech/.github/workflows/linux-release.yml \
+  --source-ref "refs/tags/v<version>" \
+  --deny-self-hosted-runners
+```
+
+On Arch Linux, build and install with `packaging/arch/PKGBUILD`. See [packaging/arch/README.md](packaging/arch/README.md) for local builds, SSH signature verification, and release updates.
+
 ## Windows preview
 
 Use Windows 10 or 11 on a processor that supports x86-64-v3; AVX2 alone is not sufficient. Extract the Windows zip from [Releases](https://github.com/cyriltovena/leech/releases). Open **Leech.exe** to scan your user profile. The preview is unsigned. If Windows reports a missing VCRUNTIME140.dll, install the [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe). You can also drag a folder onto the executable or use PowerShell.

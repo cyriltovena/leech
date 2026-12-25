@@ -1,0 +1,200 @@
+# Maintainer: JeffreyVdb <JeffreyVdb@users.noreply.github.com>
+#
+# Reference Arch Linux source PKGBUILD for Leech.
+# Update pkgver and _commit together for each tagged release.
+# Uses scripts/build-linux.sh and packaging/leech.desktop from the tagged source
+# when present (first release tag after v0.1.2).
+
+pkgname=leech
+pkgver=0.1.2
+pkgrel=1
+_commit=a3a61fa5fde73f5d4f3221163e3f94cc111351b1
+_bloodver=0.0.22
+pkgdesc='Native disk explorer'
+arch=('x86_64' 'aarch64')
+url='https://github.com/cyriltovena/leech'
+license=('MIT')
+depends=(
+  'dbus'
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'harfbuzz'
+  'hicolor-icon-theme'
+  'libxcb'
+  'libxkbcommon'
+  'vulkan-icd-loader'
+  'wayland'
+  'wgpu-native'
+  'xdg-utils'
+)
+optdepends=(
+  'git: inspect Git worktrees'
+  'github-cli: optional GitHub pull request checks for worktrees'
+)
+makedepends=(
+  'clang'
+  'git'
+  'lld'
+  'openssh'
+  'pkgconf'
+)
+options=('!lto')
+source=(
+  "leech::git+${url}.git#tag=v${pkgver}"
+  'allowed_signers'
+)
+source_x86_64=(
+  "blood-${_bloodver}-linux-x86_64.tar.gz::https://github.com/anomalyco/blood/releases/download/v${_bloodver}/blood-${_bloodver}-linux-x86_64.tar.gz"
+)
+source_aarch64=(
+  "blood-${_bloodver}-linux-arm64.tar.gz::https://github.com/anomalyco/blood/releases/download/v${_bloodver}/blood-${_bloodver}-linux-arm64.tar.gz"
+)
+noextract=(
+  "blood-${_bloodver}-linux-x86_64.tar.gz"
+  "blood-${_bloodver}-linux-arm64.tar.gz"
+)
+sha256sums=(
+  'SKIP'
+  'fc8c98044d2d7c1e87ec62f2f5f66ad06bba9bd9a7674746c10dec6dd9612199'
+)
+sha256sums_x86_64=(
+  'f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b'
+)
+sha256sums_aarch64=(
+  '2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468'
+)
+
+_blood_arch() {
+  case "$CARCH" in
+    x86_64) printf 'x86_64\n' ;;
+    aarch64) printf 'arm64\n' ;;
+    *)
+      printf 'Unsupported architecture: %s\n' "$CARCH" >&2
+      return 1
+      ;;
+  esac
+}
+
+_setup_blood_cc() {
+  local cc_prefix="${srcdir}/blood-cc"
+  rm -rf "$cc_prefix"
+  mkdir -p "${cc_prefix}/bin" "${cc_prefix}/include"
+  # Blood only admits /usr/include (not /usr/lib/dbus-1.0/include) plus
+  # <BLOOD_CC prefix>/include, so copy dbus-arch-deps.h under the wrapper prefix.
+  cp -RL /usr/lib/dbus-1.0/include "${cc_prefix}/include/dbusArch"
+  cat > "${cc_prefix}/bin/clang" <<'WRAPPER'
+#!/usr/bin/bash
+set -eu
+cc_prefix="$(dirname "$(dirname "$0")")"
+link_flags=(-fuse-ld=lld)
+link_libs=(-Wl,--push-state,--no-as-needed -lvulkan -Wl,--pop-state
+           -lwayland-client -lxkbcommon -lxcb -lxcb-randr -lwgpu_native
+           -lharfbuzz -lfontconfig -lfreetype -ldbus-1)
+ui_flags=()
+for arg in "$@"; do
+  case "$arg" in
+    -c|-S|-E|-M|-MM|-fsyntax-only) link_flags=(); link_libs=() ;;
+    */linux/*.c) ui_flags=(-U__ELF__) ;;
+  esac
+done
+exec /usr/bin/clang -Qunused-arguments -DUI_LINUX_HAS_WGPU=1 \
+  -isystem /usr/include/freetype2 \
+  -isystem /usr/include/harfbuzz \
+  -isystem /usr/include/dbus-1.0 \
+  -isystem "${cc_prefix}/include/dbusArch" \
+  "${ui_flags[@]}" "${link_flags[@]}" "$@" "${link_libs[@]}"
+WRAPPER
+  chmod 755 "${cc_prefix}/bin/clang"
+  export BLOOD_CC="${cc_prefix}/bin/clang"
+}
+
+prepare() {
+  local tag_commit head_commit blood_arch
+  tag_commit="$(git -C leech rev-parse "refs/tags/v${pkgver}^{commit}")"
+  head_commit="$(git -C leech rev-parse HEAD)"
+  if [[ "$tag_commit" != "$_commit" ]] || [[ "$head_commit" != "$_commit" ]]; then
+    printf 'Expected refs/tags/v%s and HEAD to resolve to %s (got tag=%s HEAD=%s)\n' \
+      "$pkgver" "$_commit" "$tag_commit" "$head_commit" >&2
+    return 1
+  fi
+
+  # Fail closed on signed tag objects; only fall back to verifying the pinned
+  # commit when the tag object itself carries no SSH signature (as in v0.1.2).
+  if [[ "$(git -C leech cat-file -t "refs/tags/v${pkgver}")" == "tag" ]] &&
+     git -C leech cat-file tag "refs/tags/v${pkgver}" | grep -q '^-----BEGIN SSH SIGNATURE-----$'; then
+    git -C leech -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="${srcdir}/allowed_signers" \
+      verify-tag "refs/tags/v${pkgver}"
+  else
+    git -C leech -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="${srcdir}/allowed_signers" \
+      verify-commit "$_commit"
+  fi
+
+  blood_arch="$(_blood_arch)"
+  rm -rf "${srcdir}/blood-toolchain"
+  mkdir -p "${srcdir}/blood-toolchain"
+  tar -xzf "${srcdir}/blood-${_bloodver}-linux-${blood_arch}.tar.gz" -C "${srcdir}/blood-toolchain"
+
+  cd leech
+  export HOME="${srcdir}/home"
+  export XDG_CACHE_HOME="${srcdir}/cache"
+  export BLOOD_STD_STORE="${srcdir}/blood-toolchain/std-store"
+  mkdir -p "$HOME" "$XDG_CACHE_HOME"
+  "${srcdir}/blood-toolchain/blood" pkg fetch
+}
+
+build() {
+  local wgpu_ver
+  wgpu_ver="$(pkgconf --modversion wgpu-native)"
+  if [[ "${wgpu_ver%%.*}" != "29" ]]; then
+    printf 'Expected wgpu-native 29.x, found %s\n' "$wgpu_ver" >&2
+    return 1
+  fi
+
+  cd leech
+  export HOME="${srcdir}/home"
+  export XDG_CACHE_HOME="${srcdir}/cache"
+  export BLOOD_STD_STORE="${srcdir}/blood-toolchain/std-store"
+  if [[ -x scripts/build-linux.sh ]]; then
+    ./scripts/build-linux.sh \
+      --blood "${srcdir}/blood-toolchain/blood" \
+      --offline \
+      --out leech
+  else
+    _setup_blood_cc
+    "${srcdir}/blood-toolchain/blood" pkg fetch --offline
+    "${srcdir}/blood-toolchain/blood" build leech.main --release -o leech
+  fi
+}
+
+check() {
+  cd leech
+  export HOME="${srcdir}/home"
+  export XDG_CACHE_HOME="${srcdir}/cache"
+  export BLOOD_STD_STORE="${srcdir}/blood-toolchain/std-store"
+  if [[ -x scripts/build-linux.sh ]]; then
+    ./scripts/build-linux.sh \
+      --blood "${srcdir}/blood-toolchain/blood" \
+      --offline \
+      --test-only
+  else
+    if [[ ! -x "${srcdir}/blood-cc/bin/clang" ]]; then
+      _setup_blood_cc
+    fi
+    export BLOOD_CC="${srcdir}/blood-cc/bin/clang"
+    "${srcdir}/blood-toolchain/blood" test
+  fi
+}
+
+package() {
+  cd leech
+  install -Dm755 leech "${pkgdir}/usr/bin/leech"
+  if [[ -f packaging/leech.desktop ]]; then
+    install -Dm644 packaging/leech.desktop "${pkgdir}/usr/share/applications/leech.desktop"
+  fi
+  install -Dm644 packaging/Leech.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/leech.svg"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}
