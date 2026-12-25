@@ -278,7 +278,8 @@ fn turn(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
         let restarting = updates.status is .Restarting
         let open = sh.poll_inputs_with(if moving { 1 } else { 60 }, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut a, move msg, move cmds => if !restarting { a.act(msg) }; move cmds }
-        if !open { return false }
+        // Sparkle asks AppKit to quit after approval. Recheck work at delivery.
+        if !open && (!restarting || app.can_restart_for_update()) { return false }
         if std.os.target_os() == 1 && std.mem.replace(mut app.menu, false) {
             let node = app.picked ?? NONE
             let kind: u32 = if node == NONE { 0 } else if app.disk.is_dir(node) { 2 } else { 1 }

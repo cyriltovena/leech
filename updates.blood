@@ -42,7 +42,7 @@ fn installable(s: transfusion.Snapshot) -> bool {
 
 fn update_panel(s: transfusion.Snapshot, busy: bool) -> UpdatePanel {
     let p = UpdatePanel { heading: "Leech is up to date", detail: "You have Leech $VERSION." }
-    // A current formula has a verified receipt but no newer version to probe.
+    // A current Homebrew install has a verified receipt but no newer version to probe.
     p.can_opt_in = (s.status is .Current && (s.installation is .Direct || s.installation is .Homebrew(.Unavailable))) ||
         (s.status is .Available && (s.installation is .Direct || s.installation is .Homebrew(.Ready)))
     if s.release is .Some(r) {
@@ -60,7 +60,7 @@ fn update_panel(s: transfusion.Snapshot, busy: bool) -> UpdatePanel {
                 else if installable(s) {
                     p.command = INSTALL
                     if s.installation is .Direct { "Sparkle will verify the signed update." }
-                    else { "Homebrew will upgrade only the Leech formula." }
+                    else { "Homebrew will update this copy of Leech." }
                 } else if s.installation is .Homebrew(.Pinned) { "Homebrew has pinned this version." }
                 else if s.installation is .Homebrew(_) { "The Homebrew update is not available yet." }
                 else { "Review the release on GitHub to update manually." }
@@ -103,6 +103,7 @@ fn update_panel(s: transfusion.Snapshot, busy: bool) -> UpdatePanel {
 }
 
 /// Owned by the map window, across rescans. Only the main thread drives the updater.
+@derive(Copy)
 struct UpdateFlow {
     updater: transfusion.Updater
     status: transfusion.Status = .Idle
