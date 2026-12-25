@@ -1243,3 +1243,36 @@ test "updates cannot interrupt scans, cleanup confirmation or moves to Trash" {
     a.act(.Rescan)
     assert a.reading && !a.can_restart_for_update()
 }
+
+test "manual update sessions keep stale retries and response errors out of the panel" {
+    if std.os.target() != .MacOs { return }
+    provide { transfusion.Native } {
+        let config = update_config()
+        assert !config.probe_formula
+        config.current = "1.0.0"
+        let json = r#"{"tag_name":"v1.0.0","body":"<b>Notes</b>","draft":false,"prerelease":false}"#
+        let .Some(first) = transfusion.Session.fixture(config, 200, json) else { assert false; return }
+        let stale = first
+        assert first.cancel()
+        let .Some(retry) = transfusion.Session.fixture(config, 200, json) else { assert false; return }
+        assert !stale.cancel() && stale.poll().status is .Cancelled
+        let current = retry.poll()
+        assert current.status is .Current && current.action is .ShowRelease
+        assert update_panel(current, false).notes == "<b>Notes</b>"
+
+        config.current = "0.9.9"
+        let .Some(newer) = transfusion.Session.fixture(config, 200, json) else { assert false; return }
+        assert retry.poll().status is .Cancelled && !retry.cancel()
+        let available = newer.poll()
+        assert available.status is .Available && available.action is .ShowRelease
+        assert update_panel(available, true).detail.contains("Wait")
+        assert update_panel(newer.poll(), false).url == "https://github.com/cyriltovena/leech/releases/tag/v1.0.0"
+
+        let .Some(bad) = transfusion.Session.fixture(config, 200, "{") else { assert false; return }
+        let invalid = update_panel(bad.poll(), false)
+        assert invalid.detail.contains("invalid") && invalid.notes.is_empty() && invalid.url.is_empty()
+        let .Some(limited) = transfusion.Session.fixture(config, 429, json) else { assert false; return }
+        let error = update_panel(limited.poll(), false)
+        assert error.detail.contains("limit") && error.notes.is_empty() && error.url.is_empty()
+    }
+}

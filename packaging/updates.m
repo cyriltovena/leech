@@ -1,13 +1,19 @@
 #import <AppKit/AppKit.h>
 
-@interface LeechUpdates : NSObject <NSWindowDelegate>
+extern bool leech_update_start(uint64_t slot);
+extern void leech_update_cancel(uint64_t slot);
+extern bool leech_update_poll(uint64_t slot, bool busy);
+
+@interface LeechUpdates : NSObject <NSWindowDelegate> {
+    uint64_t session;
+}
 @property NSPanel *panel;
 @property NSTextField *heading, *detail;
 @property NSScrollView *notes;
 @property NSButton *releaseButton;
 @property NSURL *releaseURL;
-@property uint32_t command;
-@property BOOL checking;
+@property NSTimer *timer;
+@property BOOL busy;
 @end
 
 static LeechUpdates *updates;
@@ -18,8 +24,10 @@ static LeechUpdates *updates;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
-    if (self.checking) self.command = 2;
-    self.checking = NO;
+    if (!self.timer) return;
+    [self.timer invalidate];
+    self.timer = nil;
+    leech_update_cancel((uintptr_t)&session);
 }
 
 - (void)buildPanel {
@@ -89,10 +97,21 @@ static LeechUpdates *updates;
 - (void)check:(id)sender {
     if (!self.panel) [self buildPanel];
     [self.panel makeKeyAndOrderFront:nil];
-    if (self.checking) return;
-    self.command = 1;
-    self.checking = YES;
+    if (self.timer) return;
+    if (!leech_update_start((uintptr_t)&session)) {
+        [self show:@"Couldn’t start the update check" detail:@"Try again later." notes:nil link:nil];
+        return;
+    }
     [self show:@"Checking for updates…" detail:@"Contacting GitHub for the latest Leech release." notes:nil link:nil];
+    // Capture this check by value. A retry reuses the panel's session slot.
+    uint64_t active = session;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        if (timer != self.timer) return;
+        if (!leech_update_poll((uintptr_t)&active, self.busy)) {
+            [timer invalidate];
+            self.timer = nil;
+        }
+    }];
 }
 @end
 
@@ -102,11 +121,8 @@ void leech_install_updates(NSMenu *menu) {
     item.target = updates;
 }
 
-// Consumed by the map on the same main thread. 1 starts a check, 2 cancels it.
-uint32_t leech_update_command(void) {
-    uint32_t command = updates.command;
-    if (command) updates.command = 0;
-    return command;
+void leech_update_busy(bool busy) {
+    updates.busy = busy;
 }
 
 static NSString *utf8(const uint8_t *bytes, size_t length) {
@@ -116,7 +132,6 @@ static NSString *utf8(const uint8_t *bytes, size_t length) {
 void leech_show_update(const uint8_t *heading, size_t hlen, const uint8_t *detail, size_t dlen,
                        const uint8_t *notes, size_t nlen, const uint8_t *url, size_t ulen) {
     @autoreleasepool {
-        updates.checking = NO;
         [updates show:utf8(heading, hlen) detail:utf8(detail, dlen)
                 notes:nlen ? utf8(notes, nlen) : nil
                  link:ulen ? [NSURL URLWithString:utf8(url, ulen)] : nil];

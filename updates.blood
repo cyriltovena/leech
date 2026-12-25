@@ -9,16 +9,8 @@ fn App.can_restart_for_update(a: App) -> bool {
     !a.reading && !a.busy && !a.armed && !a.bulk.review && a.bulk.pending == 0
 }
 
-struct UpdateCheck {
-    updater: transfusion.Updater
-    next_poll_ns: u64 = 0
-}
-
-fn UpdateCheck.new() -> UpdateCheck {
-    let updater = transfusion.Updater.new(transfusion.Config {
-        repo: REPO, current: VERSION, formula: FORMULA, probe_formula: false
-    })
-    UpdateCheck { updater: move updater }
+fn update_config() -> transfusion.Config {
+    transfusion.Config { repo: REPO, current: VERSION, formula: FORMULA, probe_formula: false }
 }
 
 struct UpdatePanel {
@@ -43,7 +35,7 @@ fn update_panel(snapshot: transfusion.Snapshot, busy: bool) -> UpdatePanel {
     let .Some(release) = snapshot.release else { return UpdatePanel { heading, detail } }
     if release.available {
         heading = "Leech ${release.version} is available"
-        let hint = if busy || snapshot.action is .Defer { "Wait for the scan or cleanup to finish before you update." }
+        let hint = if busy { "Wait for the scan or cleanup to finish before you update." }
             else if snapshot.installation is .Homebrew(.Pinned) { "Homebrew has pinned this version." }
             else if snapshot.installation is .Homebrew(_) { "For Homebrew, check the formula first.\nbrew upgrade $FORMULA" }
             else { "Review the release on GitHub to update manually." }
@@ -58,28 +50,35 @@ fn update_panel(snapshot: transfusion.Snapshot, busy: bool) -> UpdatePanel {
     }
 }
 
-/// The map clock drives only a requested check. A rescan keeps the same updater.
-fn UpdateCheck.tick(mut check: UpdateCheck, now: u64, busy: bool) needs { Skin, transfusion.Native } {
-    let command = Skin.update_command()
-    if command != 0 {
-        // Closing and reopening the panel can happen in one event batch.
-        if check.next_poll_ns != 0 { let _ = check.updater.cancel() }
-        check.next_poll_ns = 0
-        if command == 2 { return }
-        if !check.updater.check() {
-            Skin.show_update("Couldn’t start the update check", "Try again later.", "", "")
-            return
-        }
-        check.next_poll_ns = now
+/// AppKit owns the one-word session slot. No pointer survives the callback.
+@c_fn("leech_update_start")
+pub fn update_start(raw: u64) -> bool {
+    provide { std.Unsafe, transfusion.Native } {
+        let .Some(session) = transfusion.Session.check(update_config()) else { return false }
+        std.ffi.MutPtr.from_raw<transfusion.Session>(raw).write(session)
+        true
     }
-    if check.next_poll_ns == 0 || now < check.next_poll_ns { return }
-    let snapshot = check.updater.poll(transfusion.Policy { busy })
-    if snapshot.status is .Checking {
-        check.next_poll_ns = now + 250_000_000
-        return
+}
+
+@c_fn("leech_update_cancel")
+pub fn update_cancel(raw: u64) {
+    provide { std.Unsafe, transfusion.Native } {
+        let session = std.ffi.MutPtr.from_raw<transfusion.Session>(raw).read()
+        let _ = session.cancel()
     }
-    check.next_poll_ns = 0
-    if snapshot.status is .Cancelled { return }
-    let panel = update_panel(snapshot, busy)
-    Skin.show_update(panel.heading, panel.detail, panel.notes, panel.url)
+}
+
+/// Return true only while the panel needs another timer tick.
+@c_fn("leech_update_poll")
+pub fn update_poll(raw: u64, busy: bool) -> bool {
+    if std.os.target() != .MacOs { return false }
+    provide { std.Unsafe, transfusion.Native, Skin } {
+        let session = std.ffi.MutPtr.from_raw<transfusion.Session>(raw).read()
+        let snapshot = session.poll()
+        if snapshot.status is .Checking { return true }
+        if snapshot.status is .Cancelled { return false }
+        let panel = update_panel(snapshot, busy)
+        Skin.show_update(panel.heading, panel.detail, panel.notes, panel.url)
+        false
+    }
 }
