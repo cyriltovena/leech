@@ -9,8 +9,9 @@ pub const FLOW: u32 = 3
 pub const REACH: f32 = 34.0
 
 extern service Skin {
-    @target(os: "macos") fn update_busy(busy: bool) = "leech_update_busy"
-    @target(os: "macos") fn show_update(heading: [u8], detail: [u8], notes: [u8], url: [u8]) = "leech_show_update"
+    @target(os: "macos") fn update_command() -> u32 = "leech_update_command"
+    @target(os: "macos") fn auto_updates() -> bool = "leech_auto_updates"
+    @target(os: "macos") fn show_update(heading: [u8], detail: [u8], notes: [u8], url: [u8], command: u32, can_opt_in: bool) = "leech_show_update"
     @target(os: "macos") fn menu_bar() -> u32 = "leech_menu_bar"
     @target(os: "macos") fn save_summary(cleanup: u64, trash: u64, incomplete: u32) -> u32 = "leech_save_summary"
     @target(os: "macos") fn clear_summary() = "leech_clear_summary"
