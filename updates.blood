@@ -2,38 +2,84 @@ namespace leech
 
 /// Also read by scripts/package-macos.sh. The Homebrew binary has no Info.plist.
 priv const VERSION: str = "0.1.5"
+priv const REPO: str = "cyriltovena/leech"
+priv const FORMULA: str = "cyriltovena/tap/leech"
 
 fn App.can_restart_for_update(a: App) -> bool {
     !a.reading && !a.busy && !a.armed && !a.bulk.review && a.bulk.pending == 0
 }
 
-enum Update {
-    Invalid
-    Current
-    Available { version: str, notes: str, wait: bool }
+struct UpdateCheck {
+    updater: transfusion.Updater
+    next_poll_ns: u64 = 0
 }
 
-fn update_result(current: str, body: str, source: transfusion.Installation, busy: bool) -> Update {
-    let result: Option<Option<transfusion.Release>> = try transfusion.from_github(current, body)
-    let .Some(next) = result else { return .Invalid }
-    let .Some(release) = next else { return .Current }
-    let action = transfusion.action(source, busy)
-    .Available { version: release.version.clone(), notes: release.notes.clone(), wait: busy || !(action is .ShowRelease) }
+fn UpdateCheck.new() -> UpdateCheck {
+    let updater = transfusion.Updater.new(transfusion.Config {
+        repo: REPO, current: VERSION, formula: FORMULA, probe_formula: false
+    })
+    UpdateCheck { updater: move updater }
 }
 
-fn App.poll_update(a: App) needs { Skin } {
-    let size = Skin.update_size()
-    if size == 0 { return }
-    let buffer = std.bytes.Bytes.zeroed(size)
-    let data: [u8] = buffer.slice_mut(0, size)
-    let brew = Skin.read_update(mut data)
-    let body = std.text.from_utf8_slice(data) ?? ""
-    // A receipt identifies the formula, but cannot prove an upgrade is available.
-    // Standalone downloads and ad hoc bundles have no signed update provider.
-    let source = if brew != 0 { transfusion.Installation.Homebrew(.Unavailable) } else { transfusion.Installation.Unknown }
-    match update_result(VERSION, body, source, !a.can_restart_for_update()) {
-        .Invalid => Skin.show_update(VERSION, "", "", 0)
-        .Current => Skin.show_update(VERSION, VERSION, "", 0)
-        .Available { version, notes, wait } => Skin.show_update(VERSION, version, notes, if wait { 1 } else { 0 })
+struct UpdatePanel {
+    heading: str
+    detail: str
+    notes: str = ""
+    url: str = ""
+}
+
+fn update_panel(snapshot: transfusion.Snapshot, busy: bool) -> UpdatePanel {
+    if snapshot.status is .Failed(error) {
+        let detail = match error {
+            .RateLimit => "GitHub reached its request limit. Try again later."
+            .Response => "GitHub returned invalid release data."
+            .Http => "GitHub returned HTTP ${snapshot.http_status}. Try again later."
+            _ => "Check your connection and try again."
+        }
+        return UpdatePanel { heading: "Couldn’t check for updates", detail }
     }
+    let heading = "Leech is up to date"
+    let detail = "You have Leech $VERSION."
+    let .Some(release) = snapshot.release else { return UpdatePanel { heading, detail } }
+    if release.available {
+        heading = "Leech ${release.version} is available"
+        let hint = if busy || snapshot.action is .Defer { "Wait for the scan or cleanup to finish before you update." }
+            else if snapshot.installation is .Homebrew(.Pinned) { "Homebrew has pinned this version." }
+            else if snapshot.installation is .Homebrew(_) { "For Homebrew, check the formula first.\nbrew upgrade $FORMULA" }
+            else { "Review the release on GitHub to update manually." }
+        detail.push(" $hint")
+    } else if release.version != VERSION {
+        detail.push(" The latest stable release is ${release.version}.")
+    }
+    UpdatePanel {
+        heading, detail,
+        notes: if release.notes.is_empty() { "No release notes." } else { release.notes.clone() },
+        url: transfusion.release_url(REPO, release.tag) ?? ""
+    }
+}
+
+/// The map clock drives only a requested check. A rescan keeps the same updater.
+fn UpdateCheck.tick(mut check: UpdateCheck, now: u64, busy: bool) needs { Skin, transfusion.Native } {
+    let command = Skin.update_command()
+    if command != 0 {
+        // Closing and reopening the panel can happen in one event batch.
+        if check.next_poll_ns != 0 { let _ = check.updater.cancel() }
+        check.next_poll_ns = 0
+        if command == 2 { return }
+        if !check.updater.check() {
+            Skin.show_update("Couldn’t start the update check", "Try again later.", "", "")
+            return
+        }
+        check.next_poll_ns = now
+    }
+    if check.next_poll_ns == 0 || now < check.next_poll_ns { return }
+    let snapshot = check.updater.poll(transfusion.Policy { busy })
+    if snapshot.status is .Checking {
+        check.next_poll_ns = now + 250_000_000
+        return
+    }
+    check.next_poll_ns = 0
+    if snapshot.status is .Cancelled { return }
+    let panel = update_panel(snapshot, busy)
+    Skin.show_update(panel.heading, panel.detail, panel.notes, panel.url)
 }

@@ -27,7 +27,7 @@ The [Homebrew formula](https://github.com/cyriltovena/homebrew-tap) installs a p
 
 ## Mac updates
 
-In the map window, choose **Leech → Check for Updates…** to compare your version with the latest stable [GitHub release](https://github.com/cyriltovena/leech/releases). Leech uses [Transfusion](https://github.com/cyriltovena/transfusion) to read the release notes. The check contacts GitHub only on request. It sends no scan data.
+In the map window, choose **Leech → Check for Updates…** to compare your version with the latest stable [GitHub release](https://github.com/cyriltovena/leech/releases). Leech uses [Transfusion](https://github.com/cyriltovena/transfusion) to fetch the release notes and identify Homebrew installations without running `brew`. You can read the notes even when Leech is up to date. The check contacts GitHub only on request. It sends no scan data.
 
 Leech never installs an update or restarts for you. Finish active scans and cleanups first. For Homebrew, wait for the formula to update and run `brew upgrade cyriltovena/tap/leech`. For a direct download, follow the release link.
 

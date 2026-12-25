@@ -1194,17 +1194,35 @@ test "This Mac totals include caches outside Home and keep Trash separate" {
     }
 }
 
-test "the update check separates errors from current and newer releases" {
-    let json = r#"{"tag_name":"v0.1.10","body":"Fix *map*","draft":false,"prerelease":false}"#
-    assert update_result("0.1.5", json, .Homebrew(.Unavailable), false) is .Available { version, notes, wait } && version == "0.1.10" && notes == "Fix *map*" && !wait
-    assert update_result("0.1.5", json, .Unknown, true) is .Available { wait, .. } && wait
-    assert update_result("0.1.5", json, .Homebrew(.Unavailable), true) is .Available { wait, .. } && wait
-    assert update_result("0.1.10", json, .Unknown, false) is .Current
-    assert update_result("0.2.0", json, .Homebrew(.Unavailable), false) is .Current
-    assert update_result("0.1.5", json, .Unknown, false) is .Available { wait, .. } && !wait
-    assert update_result("0.1.5", r#"{"tag_name":"v1.0.0-rc.1","draft":false,"prerelease":false,"body":null}"#, .Unknown, false) is .Current
-    assert update_result("0.1.5", "{}", .Unknown, false) is .Invalid
-    assert update_result("0.1.5", r#"{"tag_name":"broken","draft":false,"prerelease":false,"body":null}"#, .Homebrew(.Unavailable), false) is .Invalid
+test "updates show the current changelog and link to the exact stable tag" {
+    let json = r#"{"tag_name":"v1.0.0","body":"<b>Map</b>","html_url":"https://example.org","draft":false,"prerelease":false}"#
+    let release = transfusion.latest("1.0.0", json)?
+    let current = transfusion.Snapshot {
+        status: .Current, release, installation: .Unknown, action: .ShowRelease, progress: .None, http_status: 200
+    }
+    let panel = update_panel(current, false)
+    assert panel.heading == "Leech is up to date" && panel.notes == "<b>Map</b>"
+    assert panel.url == "https://github.com/cyriltovena/leech/releases/tag/v1.0.0"
+    current.status = .Failed(.RateLimit)
+    let error = update_panel(current, false)
+    assert error.detail.contains("limit") && error.notes.is_empty() && error.url.is_empty()
+}
+
+test "updates keep Homebrew, pinned and loose binaries manual and respect busy work" {
+    let json = r#"{"tag_name":"1.0.0","body":null,"draft":false,"prerelease":false}"#
+    let next = transfusion.Snapshot {
+        status: .Available, release: transfusion.latest("0.1.5", json)?,
+        installation: .Homebrew(.Unavailable), action: .ShowRelease, progress: .None, http_status: 200
+    }
+    let brew = update_panel(next, false)
+    assert brew.heading == "Leech 1.0.0 is available" && brew.detail.contains("brew upgrade cyriltovena/tap/leech")
+    assert brew.url == "https://github.com/cyriltovena/leech/releases/tag/1.0.0"
+    let waiting = update_panel(next, true)
+    assert waiting.detail.contains("Wait") && !waiting.detail.contains("brew upgrade")
+    next.installation = .Homebrew(.Pinned)
+    assert update_panel(next, false).detail.contains("pinned")
+    next.installation = .Unknown
+    assert update_panel(next, false).detail.contains("manually")
 }
 
 test "updates cannot interrupt scans, cleanup confirmation or moves to Trash" {
