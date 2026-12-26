@@ -254,7 +254,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<
     app.liquid = dress(sh)
     app.flow.enabled = dress_flow(sh)
     let scene = ui.Scene.open<Msg>(2048, w, h)
-    app.act(.Rescan)
+    app.start_scan(app.disk.root.clone(), app.disk.now)
     let updates = UpdateFlow { updater: transfusion.Updater.new(update_config()) }
     let more = true
     while more { more = session(mut app, mut updates, mut sh, mut scene, jobs, results) }

@@ -518,6 +518,14 @@ priv fn test_action(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
     move cmds
 }
 
+priv fn complete_rescan(mut a: App) {
+    a.act(.Rescan)
+    if a.navigating {
+        a.jobs.clear()
+        a.take(.Navigated(.Ready { path: a.disk.root.clone(), space: a.space, whole: a.whole, now: a.disk.now }))
+    }
+}
+
 priv fn project_folders() -> App {
     let d = Disk.new("/x", 400 * 86400)
     d.merge(one(0, 1, 200_000_000))
@@ -964,7 +972,7 @@ test "the file trace respects cleanup filters and never arms a deletion" {
     a.act(.Replay)
     for _ in 0..110u64 { let _ = a.advance(0.02) }
     assert a.flow.open && !a.flow.paused && a.flow.spread == 1.0
-    a.act(.Rescan)
+    complete_rescan(mut a)
     assert a.flow.open && a.flow.layers.is_empty() && a.flow.pinned == NONE
     assert a.jobs.len() == 1 && a.jobs[0] is .Scan
 }
@@ -1010,7 +1018,7 @@ test "category fill follows relative size even when rows change order" {
     for _ in 0..180u64 { let _ = a.advance(0.016) }
     assert a.bars[node].share == 0.5 && a.bars[rust].share == 1.0
     assert !a.advance(0.016)
-    a.act(.Rescan)
+    complete_rescan(mut a)
     assert a.bars[node].share == 0.0 && a.bars[rust].share == 0.0
 }
 
@@ -1619,7 +1627,7 @@ test "updates cannot interrupt scans, cleanup confirmation or moves to Trash" {
     a.busy = true
     assert !a.can_restart_for_update()
     a.busy = false
-    a.act(.Rescan)
+    complete_rescan(mut a)
     assert a.reading && !a.can_restart_for_update()
 }
 
