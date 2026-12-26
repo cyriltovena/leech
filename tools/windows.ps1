@@ -15,18 +15,71 @@ $patch = [IO.File]::ReadAllText((Resolve-Path tools/blood-ui-windows-materials.p
 $target = [IO.Path]::GetRelativePath($PWD.Path, $ui).Replace('\', '/')
 git -c core.autocrlf=false apply --verbose --directory=$target "$ir/ui.patch"
 if ($LASTEXITCODE -ne 0 -or !(Test-Path "$ui/win/materials.hlsl")) { throw 'The Blood UI patch does not match the staged sources' }
+# Match the version used by the update panel and the macOS package.
+$version = @(Select-String -Path updates.blood -Pattern '^priv const VERSION: str = "([0-9]+\.[0-9]+\.[0-9]+)"$')
+if ($version.Count -ne 1) { throw 'Expected one Leech version in updates.blood' }
+$version = $version[0].Matches[0].Groups[1].Value + '.0'
+[IO.File]::WriteAllText("$ir/version.rc", @"
+1 VERSIONINFO
+FILEVERSION $($version.Replace('.', ','))
+PRODUCTVERSION $($version.Replace('.', ','))
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Leech"
+            VALUE "FileVersion", "$version"
+            VALUE "InternalName", "Leech"
+            VALUE "OriginalFilename", "Leech.exe"
+            VALUE "ProductName", "Leech"
+            VALUE "ProductVersion", "$version"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"@)
+& llvm-rc.exe /FO "$ir/version.res" "$ir/version.rc"
+if ($LASTEXITCODE -ne 0) { throw 'Failed to compile Leech version information' }
+
+# Blood 0.0.23 puts RT_VERSION first after the null header. Keep the manifest and any
+# other resources byte for byte, including the original alignment and language.
+$resources = [IO.File]::ReadAllBytes("$ir/blood0.res")
+# Each header starts with the payload size and header size, then ordinal type and ID.
+if ([BitConverter]::ToUInt32($resources, 0) -ne 0 -or [BitConverter]::ToUInt32($resources, 4) -ne 32 -or
+    [BitConverter]::ToUInt32($resources, 36) -ne 32 -or
+    [BitConverter]::ToUInt32($resources, 40) -ne 0x0010FFFF -or [BitConverter]::ToUInt32($resources, 44) -ne 0x0001FFFF) {
+    throw 'Unexpected Blood resource layout'
+}
+$end = 64 + [BitConverter]::ToUInt32($resources, 32)
+$end += (4 - $end % 4) % 4
+if ($end -eq 64 -or $end -ge $resources.Length) { throw 'Invalid Blood version resource' }
+[IO.File]::WriteAllBytes("$ir/remaining.res", $resources[0..31] + $resources[$end..($resources.Length - 1)])
 # Blood's bootstrap script only links the standard library. Add pkg/ui's Win32 libraries.
 $script = Get-Content "$ir/bootstrap.ps1" -Raw
 $libs = 'd3d12 dxgi dwrite dcomp dwmapi imm32 ole32 oleaut32 shell32 uuid dxguid user32 gdi32'
 $extra = ($libs.Split(' ') | ForEach-Object { "'-l$_'" }) -join ' '
 $marker = 'blood0.res @sysLibs'
 if (!$script.Contains($marker)) { throw 'Unknown Blood link command' }
-$script.Replace($marker, "$marker $extra '-Wl,/subsystem:windows,/entry:mainCRTStartup'") |
+$script.Replace($marker, "version.res remaining.res @sysLibs $extra '-Wl,/subsystem:windows,/entry:mainCRTStartup'") |
     Set-Content "$ir/link.ps1" -Encoding utf8NoBOM
 & "$ir/link.ps1"
 $dist = (New-Item -ItemType Directory -Force dist).FullName
 $exe = Join-Path $dist Leech.exe
 Copy-Item "$ir/blood0.exe" $exe
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+$fileVersion = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)"
+$productVersion = "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart).$($info.ProductPrivatePart)"
+if ($info.ProductName -cne 'Leech' -or $info.FileDescription -cne 'Leech' -or
+    $info.InternalName -cne 'Leech' -or $info.OriginalFilename -cne 'Leech.exe' -or
+    $info.FileVersion -cne $version -or $info.ProductVersion -cne $version -or
+    $fileVersion -ne $version -or $productVersion -ne $version) {
+    throw "Unexpected Leech.exe version information: $info"
+}
 Copy-Item LICENSE, README.md, "$ir/THIRD-PARTY-NOTICES.md", "$ir/UNICODE-LICENSE.txt" $dist
 Copy-Item "$ir/LICENSE" "$dist/Blood-LICENSE.txt"
 
