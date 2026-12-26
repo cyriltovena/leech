@@ -121,7 +121,10 @@ if ((Get-Item "$ir/frame.bgra").Length -lt 1440*900*4) { throw 'Missing offscree
 Invoke-LeechTest '--render 3 3.03 10 180 flow' "$ir/flow.bgra"
 if ((Get-Item "$ir/flow.bgra").Length -lt 1440*900*4) { throw 'Missing 3D frame' }
 
-$app = Start-Process $exe -ArgumentList "`"$sample`"" -PassThru
+# A folder with one small file has no moving tiles to trigger a final redraw.
+$small = (New-Item -ItemType Directory -Path "$sample/Données test").FullName
+[IO.File]::WriteAllBytes("$small/data.bin", [byte[]]::new(1000))
+$app = Start-Process $exe -ArgumentList "`"$small`"" -PassThru
 try {
     if (!$app.WaitForInputIdle(30000)) { throw 'The window did not initialize' }
     $app.Refresh()
@@ -135,7 +138,7 @@ try {
 '@
     $owner = $app.MainWindowHandle
     $window = [Windows.Automation.AutomationElement]::FromHandle($owner)
-    function Wait-LeechButton([string]$Name) {
+    function Wait-LeechElement([string]$Name) {
         $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
         $timer = [Diagnostics.Stopwatch]::StartNew()
         do {
@@ -145,8 +148,10 @@ try {
         } while ($timer.Elapsed.TotalSeconds -lt 15 -and !$app.HasExited)
         throw "Missing Leech control: $Name"
     }
+    $null = Wait-LeechElement 'Rescan'
+    $null = Wait-LeechElement '1 KB in Données test'
     foreach ($name in @('This PC', 'Folder…')) {
-        $button = Wait-LeechButton $name
+        $button = Wait-LeechElement $name
         $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         # The modal picker is an owned popup, not necessarily a desktop UIA child.
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -163,7 +168,7 @@ try {
             throw "Unexpected popup: $($dialog.Current.ClassName) $($dialog.Current.Name)"
         }
         $dialog.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        $null = Wait-LeechButton 'Home'
+        $null = Wait-LeechElement 'Home'
         Write-Host "Opened and cancelled $name"
     }
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {

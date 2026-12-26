@@ -336,6 +336,7 @@ fn turn(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.
         // Merges for at most a third of a frame, so the map stays smooth while the disk pours in.
         if app.reading {
             app.grew(scan.merge_into(mut app.disk, 5_000_000))
+            if !app.reading { scene.invalidate() }
             if std.os.target_os() == 1 && !app.reading && app.whole { let _ = save_summary(app.disk) }
             app.took = ((std.perf.now_ns() - started).to_f64() / 1.0e9).to_f32()
         }
