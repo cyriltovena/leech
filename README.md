@@ -87,6 +87,8 @@ Choose **This PC** to see drives, **Folder…** (`Ctrl+O`) to start at the curre
 .\Leech.exe "D:\Projects"
 ```
 
+**Rescan** checks the current folder and refreshes the scan time and free space. If the folder or drive is unavailable, Leech keeps the current map.
+
 The Windows preview includes the live map, the 3D view, search, filters, worktree inspection and **Show in File Explorer**. It skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The map compiles its shaders with the `d3dcompiler_47.dll` that ships with Windows. If that fails, Leech draws flat tiles or hides the 3D control.
 
 For an unprotected, tagged cache already in the scan, a local Cargo project’s `build.target-dir` can identify a direct child of the project or its parent as a Rust build. Names must match exactly. The directory may be shared. Leech does not follow the configured path or infer past environment or command-line overrides.

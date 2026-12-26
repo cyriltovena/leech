@@ -108,7 +108,7 @@ fn render(move app: leech.App, move tape: Vec<Late>, from: f64, to: f64, speed: 
     if !app.flow.enabled && mode != "" { std.sys.Stdio.eprintln("leech: cutaway shader failed"); return 6 }
     let scene = ui.Scene.open<leech.Msg>(2048, W, H)
     app.resize(W, H)
-    app.act(.Rescan)
+    app.start_scan(app.disk.root.clone(), app.disk.now)
     let dt: f32 = 1.0 / 60.0
     let px: buf<u8> = std.buf.new<u8>()
     let last = (to * 60.0).to_u64()

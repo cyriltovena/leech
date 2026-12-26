@@ -558,7 +558,11 @@ pub fn App.act(mut a: App, msg: Msg) {
             a.armed = false
             a.jobs.push(.Reveal { path: a.disk.path(node) })
         }
-        .Rescan => { if !a.busy { a.start_scan(a.disk.root.clone(), a.disk.now) } }
+        .Rescan => {
+            if a.busy { return }
+            if std.os.target_os() == 2 { a.navigate(msg) }
+            else { a.start_scan(a.disk.root.clone(), a.disk.now) }
+        }
         .Browse | .Home | .Volumes | .MountAt(_) | .DismissNavigation => {}
     }
 }
@@ -569,6 +573,7 @@ fn App.navigate(mut a: App, msg: Msg) {
     if msg is .Volumes && a.volumes.is_some() { a.volumes = .None; return }
     if a.navigating || (a.busy && !a.reading) { return }
     match msg {
+        .Rescan => a.jobs.push(.Navigate { path: a.disk.root.clone(), mount: .None })
         .Browse => {
             let path = a.disk.path(a.focus)
             a.jobs.push(.Browse { path: if path.contains("�") { a.disk.root.clone() } else { move path } })

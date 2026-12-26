@@ -105,6 +105,26 @@ test "Linux header routes Home, the folder shortcut, and mounted volume selectio
     assert a.jobs.len() == 1 && a.jobs[0] is .Navigate { path, mount } && path == "/mnt/disk" && mount == .Some(57)
 }
 
+test "Windows rescan checks the current drive once and keeps the map on failure" {
+    if std.os.target_os() != 2 { return }
+    let a = App { place: "D:/", disk: Disk.new("D:/", 12), whole: true, space: Space { total: 1000, free: 500 } }
+    a.filters.query = "keep"
+    a.act(.Rescan)
+    a.act(.Rescan)
+    a.act(.Home)
+    assert a.navigating && !a.reading && a.jobs.len() == 1
+    assert a.jobs[0] is .Navigate { path: "D:/", mount: .None }
+    a.jobs.clear()
+    a.take(.Navigated(.Unavailable("disconnected")))
+    assert !a.navigating && a.nav_note == "disconnected" && a.jobs.is_empty()
+    assert a.disk.now == 12 && a.space.free == 500 && a.filters.query == "keep"
+    a.act(.Rescan)
+    a.jobs.clear()
+    a.take(.Navigated(.Ready { path: "D:/", space: Space { total: 2000, free: 300 }, whole: true, now: 20 }))
+    assert !a.navigating && a.reading && a.disk.now == 20 && a.space.total == 2000 && a.space.free == 300
+    assert a.jobs.len() == 1 && a.jobs[0] is .Scan
+}
+
 test "Windows picker preserves the current map until a valid selection is ready" {
     let a = App { disk: Disk.new("C:/Users/me", 12), place: "~", home: "C:/Users/me", navigating: true, reading: true, busy: true }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
