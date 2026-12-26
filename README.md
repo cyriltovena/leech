@@ -120,6 +120,8 @@ Switch to **3D** to follow a large file through its parent folders. Each layer h
 
 ## Git worktrees
 
+On Windows, a **Partial scan** reports how many folders had skipped entries or read errors. Incomplete worktrees keep their scanned sizes on the map and stay out of Git review.
+
 Worktrees are for inspection only. Run Git checks only on repositories you trust. Local checks use cached remote information. The optional GitHub check uses an authenticated `gh` CLI to look up the commit and pull requests on GitHub. Leech does not fetch, push or remove worktrees.
 
 ## Build for Windows

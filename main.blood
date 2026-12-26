@@ -213,7 +213,13 @@ fn time_scan(root: str, now: u32, menu: bool) -> u8 needs { std.sys.Env, std.tas
     if menu && std.os.target_os() == 1 { return save_summary(d) }
     let done = std.perf.now_ns()
     let out = "${count_text(d.files)} files, ${count_text(d.nodes.len())} nodes, ${count_text(d.denied)} private, ${size_text(d.bytes(0))}, ${size_text(d.bloat(0))} bloat in ${d.items.len() - d.trees.len()} items\nread ${(read - start) / 1_000_000} ms, finish ${(done - read) / 1_000_000} ms\n"
-    if std.os.target_os() == 2 { out.push("Sizes are logical file lengths, not estimates of space freed.\n") }
+    if std.os.target_os() == 2 {
+        out.push("Sizes are logical file lengths, not estimates of space freed.\n")
+        if d.nodes[0].incomplete {
+            let unit = if d.skipped == 1 { "folder" } else { "folders" }
+            out.push("Partial scan: ${d.skipped} $unit with skipped entries, ${d.denied} with read errors.\n")
+        }
+    }
     out.push("  ${d.trees.len()} linked worktrees\n")
     for k in KINDS { let s = d.sums[k.ix()]; if s.count > 0 { out.push("  ${size_text(s.bytes)}\t${s.count}\t${k.label()}\n") } }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 1 }

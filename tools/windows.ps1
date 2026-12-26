@@ -63,6 +63,7 @@ if ($partial -match '(?m)^.*\tnode_modules\s*$' -or $partial -notmatch '(?m)^\s*
     throw 'A skipped subtree must exclude its enclosing cache without hiding the unaffected Rust build or adding a permission failure'
 }
 if ($partial -notmatch '1 linked worktrees') { throw 'Worktree not recognized' }
+if ($partial -notmatch 'Partial scan: 2 folders with skipped entries, 0 with read errors') { throw 'Missing skipped folders' }
 # Cargo aliases belong to the containing directory, not to the volume or the scan root.
 & {
     $sample = Join-Path $ir ("leech-cargo-case-" + [guid]::NewGuid())

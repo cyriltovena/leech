@@ -395,7 +395,9 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
         }
         v.spacer("s0", .Fill, .Fixed(8.0))
         tube(a, d, mut v, inner)
-        v.spacer("s1", .Fill, .Fixed(14.0))
+        if std.os.target_os() == 2 && !a.reading && d.nodes[0].incomplete {
+            v.text("coverage", "Partial scan · ${count_text(d.skipped)} with skips · ${count_text(d.denied)} with errors", font(mut v, 12.0, ui.FACE_MEDIUM, 0.9))
+        } else { v.spacer("s1", .Fill, .Fixed(14.0)) }
         if a.reading {
             v.scroll("scanKinds", ui.Box { w: .Fixed(inner), h: .Fill }) { mut v => kinds(a, d, mut v, inner) }
             return
