@@ -16,6 +16,7 @@ test "Linux cleanup roots distinguish managed downloads from protected state and
     assert linux_cleanup_start("/data/cargo/registry-old", ["/data/cargo/registry"]) == CLEANUP_NORMAL
 }
 
+@tag("linux")
 test "Linux scan measures managed folders once and never queues single or bulk cleanup" {
     if !std.os.linux() { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -68,6 +69,7 @@ test "Linux scan measures managed folders once and never queues single or bulk c
     }
 }
 
+@tag("linux")
 test "Linux scans opened inside managed data or through a parent symlink remain inspection only" {
     if !std.os.linux() { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -89,6 +91,7 @@ test "Linux scans opened inside managed data or through a parent symlink remain 
     }
 }
 
+@tag("linux")
 test "Linux configured manager roots protect their canonical paths without matching similar names" {
     if !std.os.linux() { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -122,6 +125,7 @@ test "Linux configured manager roots protect their canonical paths without match
     }
 }
 
+@tag("linux")
 test "Linux Trash stays visible with a checkout and a nested managed root" {
     if !std.os.linux() { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {

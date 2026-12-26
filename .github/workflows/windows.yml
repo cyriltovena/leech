@@ -17,6 +17,28 @@ permissions:
   contents: read
 
 jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the Blood suite on Windows x64
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $kit = (New-Item -Type Directory "$env:RUNNER_TEMP/blood").FullName
+          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip -OutFile "$kit/dist.zip"
+          if ((Get-FileHash "$kit/dist.zip").Hash -ne '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc') { throw 'Blood checksum mismatch' }
+          tar -xf "$kit/dist.zip" -C $kit
+          $env:PATH = "$kit/bin;$env:PATH"
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+          Write-Host 'Excluded on Windows (macOS or Linux only)'
+          blood test --list --tag macos,linux
+          blood test --skip-tag macos --skip-tag linux
+
   compile:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

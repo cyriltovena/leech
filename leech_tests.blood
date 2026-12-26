@@ -62,7 +62,7 @@ test "a Rust build needs a regular Cargo manifest or its own cache tag" {
         for name in ["valid", "folder", "link"] { put("$root/$name/target/data")? }
         put("$root/valid/Cargo.toml")?
         std.sys.Fs.make_dir_all("$root/folder/Cargo.toml")?
-        assert run_tool("ln", ["-s", "$root/valid/Cargo.toml", "$root/link/Cargo.toml"]) == ""
+        if std.os.target_os() != 2 { std.sys.Fs.symlink("$root/valid/Cargo.toml", "$root/link/Cargo.toml")? }
         let d = read_disk(root)
         assert d.items.len() == 1 && d.path(d.items[0].node) == "$root/valid/target"
         assert classify("target", "app", "src", CACHE_TAG, CARGO_NON_FILE, true) == Option.Some(Kind.Rust)
@@ -82,15 +82,23 @@ test "only a regular cache tag with the specified header identifies a cache" {
         std.sys.Fs.write("$root/valid/CACHEDIR.TAG", tag)?
         put("$root/invalid/CACHEDIR.TAG")?
         std.sys.Fs.write("$root/short/CACHEDIR.TAG", [83, 105, 103])?
-        assert run_tool("ln", ["-s", "$root/valid/CACHEDIR.TAG", "$root/linked/CACHEDIR.TAG"]) == ""
+        if std.os.target_os() != 2 { std.sys.Fs.symlink("$root/valid/CACHEDIR.TAG", "$root/linked/CACHEDIR.TAG")? }
         std.sys.Fs.make_dir_all("$root/directory/CACHEDIR.TAG")?
         let d = read_disk(root)
-        assert d.items.len() == 1 && d.name(d.items[0].node) == "valid"
+        if std.os.target_os() == 2 {
+            // The preview can list unverified tags. No tag permits a move.
+            let found = false
+            for it in d.items {
+                if d.name(it.node) == "valid" && it.kind == .Caches { found = true }
+                assert !d.can_trash(it.node)
+            }
+            assert found
+        } else { assert d.items.len() == 1 && d.name(d.items[0].node) == "valid" }
         let path = "$root/valid/CACHEDIR.TAG"
         let st = std.sys.zero_stat()
         assert std.os.lstat_code(path, mut st) == 0
         let ino = std.sys.stat_ino(st)
-        assert run_tool("mv", [path.clone(), "$root/old-tag"]) == ""
+        std.sys.Fs.rename(path, "$root/old-tag")?
         let exact: Vec<u8> = []
         for i in 0..43u64 { exact.push(tag[i]) }
         std.sys.Fs.write(path, exact)?
@@ -101,7 +109,8 @@ test "only a regular cache tag with the specified header identifies a cache" {
         assert valid_cache_tag(folder, std.sys.stat_ino(st))
         exact[42] = 0
         std.sys.Fs.write(path, exact)?
-        assert read_disk(root).items.is_empty()
+        assert !valid_cache_tag(folder, std.sys.stat_ino(st))
+        if std.os.target_os() != 2 { assert read_disk(root).items.is_empty() }
     }
 }
 
@@ -308,16 +317,19 @@ test "a real folder: totals, nesting, orphans, links, clones and removal" {
         for path in ["app/src/main.ts", "app/node_modules/a/index.js", "app/node_modules/a/node_modules/b/index.js", "gone/node_modules/c/index.js", "photos/target/one.jpg"] { put("$root/$path")? }
         for path in ["app/package.json", "app/node_modules/a/package.json", "gone/node_modules/c/package.json"] { std.sys.Fs.write("$root/$path", [123, 125])? }
         std.sys.Fs.make_dir_all("$root/gone/node_modules/c/node_modules/d")?
-        assert run_tool("ln", ["$root/photos/target/one.jpg", "$root/photos/linked.jpg"]) == ""
+        std.os.link("$root/photos/target/one.jpg", "$root/photos/linked.jpg")?
         if std.os.target_os() == 1 {
             assert run_tool("/bin/cp", ["-c", "$root/photos/target/one.jpg", "$root/photos/cloned.jpg"]) == ""
-        } else {
-            assert run_tool("ln", ["-s", "$root/photos", "$root/photos/loop"]) == ""
+        } else if std.os.target_os() != 2 {
+            std.sys.Fs.symlink("$root/photos", "$root/photos/loop")?
         }
         let d = read_disk(root)
-        assert d.files == 10 && d.denied == 0
+        assert d.denied == 0
         let all = d.bytes(0)
-        assert all >= 5 * FILE && all < 6 * FILE
+        if std.os.target_os() == 2 {
+            // Both hard link names contribute their logical length.
+            assert d.files == 9 && all == 6 * FILE + 6
+        } else { assert d.files == 10 && all >= 5 * FILE && all < 6 * FILE }
         assert d.items.len() == 1
         let it = d.items[0]
         let bytes = d.bytes(it.node)
@@ -348,7 +360,7 @@ test "an independent checkout protects the enclosing cache but not its siblings"
         put("$root/.nuxt/file")?
         let d = read_disk(root)
         assert d.items.len() == 1 && d.trees.is_empty()
-        assert d.name(d.items[0].node) == ".nuxt" && d.can_trash(d.items[0].node)
+        assert d.name(d.items[0].node) == ".nuxt" && d.can_trash(d.items[0].node) == (std.os.target_os() != 2)
     }
 }
 
@@ -371,7 +383,9 @@ test "the age filter keeps what nobody used for a while" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = dir.path()
         for path in ["old/package.json", "old/node_modules/a/index.js", "new/package.json", "new/node_modules/a/index.js"] { put("$root/$path")? }
-        assert run_tool("touch", ["-t", "202401010000", "$root/old/package.json", "$root/old/node_modules/a/index.js"]) == ""
+        for path in ["old/package.json", "old/node_modules/a/index.js"] {
+            std.sys.Fs.set_times("$root/$path", .Omit, .At { value: std.time.Timestamp { ns: 1_704_067_200_000_000_000 } })?
+        }
         let d = read_disk(root)
         let both = d.bloat(0)
         assert d.items.len() == 2 && both >= 2 * FILE
@@ -390,11 +404,20 @@ test "a denied child excludes only its enclosing cache until a complete rescan" 
         put("$root/.next/sub/private/data")?
         put("$root/.nuxt/file")?
         let path = "$root/.next/sub/private"
-        assert run_tool("chmod", ["000", path.clone()]) == ""
-        let d = read_disk(root)
-        assert run_tool("chmod", ["700", path.clone()]) == ""
+        let d = if std.os.target_os() == 2 {
+            // Deny other readers for this scan without changing ACLs.
+            let h = Folder.open_dir(win_wide(path).view_of(), 1, 0, 0, 3, 0x0200_0000, 0)
+            assert h != 0xFFFF_FFFF_FFFF_FFFF
+            defer { let _ = Folder.close_dir(h) }
+            read_disk(root)
+        } else {
+            assert run_tool("chmod", ["000", path.clone()]) == ""
+            let partial = read_disk(root)
+            assert run_tool("chmod", ["700", path.clone()]) == ""
+            move partial
+        }
         assert d.denied == 1 && d.items.len() == 1
-        assert d.name(d.items[0].node) == ".nuxt" && d.can_trash(d.items[0].node)
+        assert d.name(d.items[0].node) == ".nuxt" && d.can_trash(d.items[0].node) == (std.os.target_os() != 2)
         let full = read_disk(root)
         assert full.denied == 0 && full.items.len() == 2
     }
@@ -419,6 +442,7 @@ priv fn with_item(kind: Kind) -> App {
     App { place: "/x", disk: move d, picked: .Some(1) }
 }
 
+@tag("macos")
 test "Finder and copy use the full path and disarm Trash" {
     if std.os.target_os() != 1 { return }
     let a = with_item(.Node)
@@ -440,6 +464,7 @@ test "Finder and copy use the full path and disarm Trash" {
 test "one press on Drain only arms it" {
     let a = with_item(.Node)
     a.act(.Drain)
+    if std.os.target_os() == 2 { assert !a.armed && a.jobs.is_empty(); return }
     assert a.armed && a.jobs.is_empty()
     a.act(.Drain)
     assert !a.armed && a.busy && a.jobs.len() == 1
@@ -1108,6 +1133,10 @@ test "the compact cleanup card requires two button clicks to queue a move" {
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
         scene.input_with(mut a, .Down { x: 680.0, y: 592.0 }, draw, test_action)
         scene.input_with(mut a, .Up { x: 680.0, y: 592.0 }, draw, test_action)
+        if std.os.target_os() == 2 {
+            assert !a.armed && a.jobs.len() == 1 && a.jobs[0] is .Reveal { path: "/x/f1" }
+            return
+        }
         if click == 0 { assert a.armed && a.jobs.is_empty() }
     }
     assert a.jobs.len() == 1 && a.jobs[0] is .Trash { node: 1, .. }
@@ -1119,6 +1148,12 @@ test "bulk cleanup preserves selection across pages, disarms on edits and drops 
     a.act(.Page(true))
     a.act(.ToggleFolder(2))
     a.act(.Sort)
+    if std.os.target_os() == 2 {
+        a.act(.ReviewBulk)
+        a.act(.MoveBulk)
+        assert a.bulk.nodes.is_empty() && !a.bulk.review && !a.busy && a.jobs.is_empty()
+        return
+    }
     assert a.bulk.nodes.len() == 2 && a.bulk_size() == 30_000_000
     a.act(.MoveBulk)
     assert !a.busy && a.jobs.is_empty()
@@ -1162,6 +1197,11 @@ test "compact checkboxes, review and confirmation queue each folder once and rep
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
         scene.input_with(mut a, .Down { x: point.0, y: point.1 }, draw, test_action)
         scene.input_with(mut a, .Up { x: point.0, y: point.1 }, draw, test_action)
+    }
+    if std.os.target_os() == 2 {
+        assert !a.busy && a.bulk.nodes.is_empty() && a.bulk.pending == 0
+        assert a.jobs.len() == 1 && a.jobs[0] is .Reveal { .. }
+        return
     }
     assert a.busy && a.bulk.pending == 2 && a.jobs.len() == 2
     assert a.jobs[0] is .Trash { node: 6, .. } && a.jobs[1] is .Trash { node: 5, .. }
@@ -1209,6 +1249,10 @@ test "cleanup checks the scanned directory identity before moving a path" {
         single.act(.Pick(single.disk.items[0].node))
         single.act(.Drain)
         single.act(.Drain)
+        if std.os.target_os() == 2 {
+            assert !single.armed && single.jobs.is_empty() && std.sys.Fs.exists("$root/.next/file")?
+            return
+        }
         let job = single.jobs[0]
         let .Trash { path, identity, .. } = job else { assert false; return }
         assert same_entry(path, identity, false)
@@ -1237,6 +1281,7 @@ test "cleanup checks the scanned directory identity before moving a path" {
     }
 }
 
+@tag("macos")
 test "folder shortcuts target the current map folder without an inspector" {
     if std.os.target_os() != 1 { return }
     let a = with_item(.Node)
@@ -1252,6 +1297,7 @@ test "folder shortcuts target the current map folder without an inspector" {
     assert a.jobs.len() == 1 && a.jobs[0] is .OpenFolder { path: "/x" }
 }
 
+@tag("macos")
 test "Mac file selection reviews individual files and only subtracts successful moves" {
     if std.os.target_os() != 1 { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -1320,6 +1366,7 @@ test "Mac file selection reviews individual files and only subtracts successful 
     }
 }
 
+@tag("macos")
 test "file cleanup excludes protected paths and drops stale selections" {
     if std.os.target_os() != 1 { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -1395,6 +1442,7 @@ test "one click selects a folder and a second rapid click enters it" {
     }
 }
 
+@tag("macos")
 test "manual folder review uses exact paths, disjoint selections, Delete and explicit confirmation" {
     if std.os.target_os() != 1 { return }
     provide { ui.WindowHost, std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -1450,6 +1498,7 @@ test "manual folder review uses exact paths, disjoint selections, Delete and exp
     }
 }
 
+@tag("macos")
 test "manual cleanup blocks protected trees and detects nested checkout changes before Trash" {
     if std.os.target_os() != 1 { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -1623,6 +1672,7 @@ test "updates cannot interrupt scans, cleanup confirmation or moves to Trash" {
     assert a.reading && !a.can_restart_for_update()
 }
 
+@tag("macos")
 test "updates start idle and reject installation or restart without a verified release" {
     if std.os.target() != .MacOs { return }
     provide { transfusion.Native } {
@@ -1639,6 +1689,7 @@ test "updates start idle and reject installation or restart without a verified r
     }
 }
 
+@tag("macos")
 test "update checks can retry and keep unsupported, pinned and unavailable copies manual" {
     if std.os.target() != .MacOs { return }
     provide { transfusion.Native } {
@@ -1673,6 +1724,7 @@ test "update checks can retry and keep unsupported, pinned and unavailable copie
     }
 }
 
+@tag("macos")
 test "update opt-out cancels a pending automatic check but preserves manual checks and installs" {
     if std.os.target() != .MacOs { return }
     provide { transfusion.Native } {
@@ -1694,6 +1746,7 @@ test "update opt-out cancels a pending automatic check but preserves manual chec
     }
 }
 
+@tag("macos")
 test "updates defer automatic install, respect opt-out and require an idle restart" {
     if std.os.target() != .MacOs { return }
     provide { transfusion.Native } {
@@ -1734,6 +1787,7 @@ test "updates defer automatic install, respect opt-out and require an idle resta
     }
 }
 
+@tag("macos")
 test "update failures never authorize quit" {
     if std.os.target() != .MacOs { return }
     provide { transfusion.Native } {
