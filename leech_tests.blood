@@ -1380,6 +1380,10 @@ priv fn map_click(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App, r: 
 test "one click selects a folder and a second rapid click enters it" {
     provide { ui.WindowHost } {
         let a = project_folders()
+        // Neither material is available on this flat map. The cutaway must stay closed.
+        assert !a.liquid && !a.flow.enabled
+        a.act(.ThreeD(true))
+        assert !a.flow.open
         let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
         let sh = ui.Window.headless(.Dark)
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)

@@ -131,7 +131,7 @@ blood pkg fetch
 blood build leech.main --release --emit-ir --target x86_64-pc-windows-msvc -o ir-win
 ```
 
-Copy the Blood distribution license and notices into that directory as shown in the [Windows workflow](.github/workflows/windows.yml). Transfer the directory and checkout to Windows. Run `./tools/windows.ps1` in PowerShell 7 with Clang, LLD and the Visual Studio C++ tools. The script builds the app and tests a scan and two Direct3D frames, one of them in 3D.
+Copy the Blood distribution license and notices into that directory as shown in the [Windows workflow](.github/workflows/windows.yml). Transfer the directory and checkout to Windows. Run `./tools/windows.ps1` in PowerShell 7 with Clang, LLD and the Visual Studio C++ tools. The script builds the app, tests a scan and checks the map pixels in two Direct3D frames on the WARP software adapter. The unfolded cutaway must show at least 32 distinct levels of deep red. The workflow saves both BGRA frames on failure.
 
 The pinned Blood UI has no custom Direct3D shaders. The script applies `tools/blood-ui-windows-materials.patch` to the copy of the UI sources in `ir-win` before it compiles them. The patch is specific to the pinned revision, so review it when you upgrade Blood. A plain `blood build` on Windows skips the patch and draws flat tiles.
 

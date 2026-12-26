@@ -6,6 +6,7 @@ on:
       - '*.blood'
       - package.lock
       - tools/windows.ps1
+      - tools/windows-frames.ps1
       - packaging/folder_windows.c
       - packaging/material_windows.c
       - tools/blood-ui-windows-materials.patch
@@ -65,8 +66,10 @@ jobs:
           path: dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
+        if: failure() || github.event_name != 'pull_request'
         with:
           name: windows-test-frame
-          path: ir-win/frame.bgra
+          path: |
+            ir-win/frame.bgra
+            ir-win/flow.bgra
           retention-days: 1
