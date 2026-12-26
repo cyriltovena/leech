@@ -169,7 +169,7 @@ test "omitted Windows volume folders mark enclosing caches incomplete without hi
         sub.listed[0].skipped = win_skip_name(omitted)
         d.merge(move sub)
         d.finish()
-        assert d.denied == 0 && d.nodes[0].role == PROJECT && d.nodes[2].incomplete && !d.nodes[3].incomplete
+        assert d.denied == 0 && d.skipped == 2 && d.nodes[0].role == PROJECT && d.nodes[2].incomplete && !d.nodes[3].incomplete
         assert d.items.len() == 1 && d.items[0].node == 3 && d.items[0].kind == .Rust && d.items[0].configured
         assert d.bytes(3) == 73 && d.bloat(0) == 73
     }
@@ -852,6 +852,23 @@ test "a cache cannot hide a worktree inside a cleanup action" {
     assert d.bloat(0) == 0 && d.item_at(1).is_none()
     d.measure(Filters { trees: true }, 0)
     assert d.bloat(0) == 2_000_000 && d.item_at(2).is_some()
+}
+
+test "incomplete Windows worktrees keep their bytes but stay out of review" {
+    if std.os.target_os() != 2 { return }
+    for denied in [false, true] {
+        let d = Disk.new("D:/", 1)
+        d.merge(one(0, 1, 0))
+        let tree = one(1, 2, 10)
+        tree.listed[0].marks = GIT | LINKED
+        d.merge(move tree)
+        let child = one(2, NONE, 7)
+        child.listed[0].denied = denied
+        child.listed[0].skipped = !denied
+        d.merge(move child)
+        d.finish()
+        assert d.bytes(0) == 17 && d.trees.is_empty() && d.item_at(1).is_none()
+    }
 }
 
 test "glass colors use the last extension and leave unknown names neutral" {

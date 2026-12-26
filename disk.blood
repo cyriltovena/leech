@@ -68,6 +68,7 @@ pub struct Disk {
     sums: [Sum; 15] = [Sum {}; 15]
     files: u64 = 0
     denied: u64 = 0
+    skipped: u64 = 0
     now: u32
 }
 
@@ -118,6 +119,7 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
         }
     }
     if l.denied { d.denied += 1 }
+    if l.skipped { d.skipped += 1 }
     // An opaque child makes its ancestors incomplete, not its fully scanned siblings.
     if i == 0 && std.os.target_os() == 2 && (l.denied || (l.marks & BARE) == BARE) {
         d.nodes[0].role = SYSTEM
@@ -237,6 +239,11 @@ pub fn Disk.finish(mut d: Disk) {
     for item in candidates {
         let node = d.nodes[item.node.to_u64()]
         if item.inspect_only || !item.kind.drains() || ((node.marks & GIT) == 0 && !node.contains_managed) { d.items.push(item) }
+    }
+    if std.os.target_os() == 2 && d.nodes[0].incomplete {
+        for node in move std.mem.replace(mut d.trees, []) {
+            if !d.nodes[node.to_u64()].incomplete { d.trees.push(node) }
+        }
     }
     for node in d.trees { d.items.push(Item { node, kind: .Tree }) }
     for it in mut d.items {
