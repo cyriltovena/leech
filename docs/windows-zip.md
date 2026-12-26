@@ -1,5 +1,7 @@
 # Windows ZIP release checks
 
+The Windows workflow packages `dist`, writes `SHA256SUMS` and compares all six extracted files with the originals. On Windows Server 2025 it runs `Leech.exe` from `Leech essai é` with `--time` on a disposable 1,000-byte file. Runs outside pull requests publish the tested ZIP and checksum in the `windows-zip-candidate` artifact. The clean desktop checks below still require separate machines.
+
 Test Windows 10 and 11 x64 separately with a standard account and no developer tools. Start each clean install and upgrade from a fresh snapshot. Use the exact candidate ZIP and its SHA-256 from the release producer. For a published build, use the matching entry in the release's `SHA256SUMS`.
 
 1. Record the Windows edition and build, CPU model and x86-64-v3 support. Check the CPU's documented features or the features exposed to the guest on a VM. Skip launch if support is missing or unknown. Record the initial runtime version or absence in 64-bit Windows PowerShell.
