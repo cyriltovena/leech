@@ -27,7 +27,7 @@ pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, prob
     Browse, Home, Volumes, MountAt(u64), DismissNavigation
 }
 
-/// The size of the whole volume and what is free on it, in bytes. Zero when unknown.
+/// The size of the whole MachineVol and what is free on it, in bytes. Zero when unknown.
 @derive(Copy) pub struct Space { total: u64 = 0, free: u64 = 0 }
 
 /// Indexed by Kind so that a row keeps its liquid when the size order changes.
@@ -44,6 +44,8 @@ pub struct App {
     place: str
     home: str = ""
     whole: bool = false
+    /// The Linux mounted filesystems a machine scan reads; empty for a folder scan.
+    vols: Vec<MachineVol> = []
     navigating: bool = false
     volumes: Option<Vec<Mount>> = .None
     nav_note: str = ""
@@ -604,6 +606,7 @@ fn App.start_scan(mut a: App, root: str, now: u32) {
     a.note = ""
     a.ebb = 0.0
     a.stale = 0.0
+    a.vols = []
     a.volumes = .None
     a.nav_note = ""
     a.hover = .None

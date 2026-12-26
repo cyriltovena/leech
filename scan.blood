@@ -18,7 +18,7 @@ priv const MOUNT_ROOT: u64 = 0x2000
     reserved: u16 = 0
     /// Returned attributes, error, name, device, object type, modification time, flags and inode.
     common: u32 = 0xA204_040B
-    volume: u32 = 0
+    MachineVol: u32 = 0
     /// Mount status.
     dir: u32 = 0x4
     /// Link count and allocated size.
@@ -193,6 +193,33 @@ pub fn Scan.run(s: Scan, root: str) needs { std.tasks.Tasks, std.os.Libc, Folder
     let _ = s.todo.send(Work { id: 0, path, cleanup })
     let n = std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS)
     std.tasks.parallel_for(n, |_: u64| -> () { list_all(s) })
+    s.found.close()
+}
+
+/// Lists everything below each mounted Linux filesystem as one machine disk. MachineVol node ids
+/// are 1..n in `Disk.machine` order.
+pub fn Scan.run_roots(s: Scan, roots: Vec<MachineVol>) needs { std.tasks.Tasks, std.os.Libc, Folder } {
+    let n = roots.len()
+    if n == 0 { s.found.close(); return }
+    s.open.store(n, .Release)
+    s.next_id.store(n.to_u32() + 1u32, .Relaxed)
+    for v in roots {
+        let path = std.bytes.Bytes.with_capacity(v.path.len)
+        path.push_str(v.path)
+        let cleanup = CLEANUP_NORMAL
+        if std.os.linux() {
+            if canonical_linux_path(v.path, false) is .Some(resolved) {
+                cleanup = linux_cleanup_start(resolved, s.linux_roots)
+                if cleanup == CLEANUP_NORMAL { cleanup = linux_cleanup_start(std.path.normalize(v.path), s.linux_roots) }
+            } else {
+                cleanup = linux_cleanup_start(std.path.normalize(v.path), s.linux_roots)
+                if cleanup == CLEANUP_NORMAL { cleanup = CLEANUP_PROTECTED }
+            }
+        }
+        let _ = s.todo.send(Work { id: v.id, path, cleanup })
+    }
+    let threads = std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS)
+    std.tasks.parallel_for(threads, |_: u64| -> () { list_all(s) })
     s.found.close()
 }
 
@@ -420,7 +447,7 @@ priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u
             out.file_ids.push((id, EntryId { device: e.device, ino: e.ino, seconds: e.modified, nanos: e.nanos }))
         }
     } else if !shared { me.loose += e.bytes }
-    // On APFS, inodes and clone IDs come from the same counter of the volume. A file's first
+    // On APFS, inodes and clone IDs come from the same counter of the MachineVol. A file's first
     // clone ID is its inode, so the two never name different files.
     if shared && e.bytes > 0 { out.links.push(Link { shared: if e.clones > 1 { e.clone_id } else { e.ino }, id, bytes: e.bytes }) }
 }

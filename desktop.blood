@@ -42,6 +42,48 @@ fn mount_path(encoded: str) -> str {
     encoded.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
 }
 
+/// Whether `fs` is a real local block filesystem worth counting.
+fn disk_fs(fs: str) -> bool {
+    for name in ["ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "hfsplus", "zfs", "udf"] {
+        if fs == name { return true }
+    }
+    false
+}
+
+fn mount_tail(s: str) -> str {
+    let parts = s.split("/")
+    if parts.is_empty() { s.clone() } else { parts[parts.len() - 1].clone() }
+}
+
+/// The real local filesystems mounted on this Linux machine, numbered from 1, with the root
+/// filesystem named "System disk". Bind duplicates and pseudo filesystems stay out.
+pub fn machine_volumes() -> Vec<MachineVol> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("/proc/self/mountinfo") ?? []
+    let text = std.text.from_utf8_lossy(raw.view_of())
+    let all: Vec<MachineVol> = []
+    let seen: std.Set<str> = std.Set.new()
+    for line in text.split("\n") {
+        if line == "" { continue }
+        let parts = line.split(" ")
+        if parts.len() < 7 { continue }
+        let dash: i64 = -1
+        for i in 0..parts.len() { if parts[i] == "-" { dash = i.to_i64(); break } }
+        if dash < 0 || dash.to_u64() + 2 >= parts.len() { continue }
+        let d = dash.to_u64()
+        let fs = parts[d + 1]
+        if !disk_fs(fs) { continue }
+        let key = "${parts[2]}:${parts[3]}"
+        if seen.contains(key) { continue }
+        let _ = seen.insert(move key)
+        let mount = mount_path(parts[4])
+        let name = if mount == "/" { "System disk" } else { mount_tail(mount) }
+        all.push(MachineVol { id: 0, path: mount, name })
+    }
+    let n: u32 = 1
+    for v in mut all { v.id = n; n += 1 }
+    all
+}
+
 fn mount_visible(path: str) -> bool {
     if !path.starts_with("/") || path.contains("�") { return false }
     for system in ["/dev", "/proc", "/sys", "/run"] {

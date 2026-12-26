@@ -73,7 +73,7 @@ test "Linux locations accept real directories and reject files or stale mount se
     }
 }
 
-test "Linux header routes Home, the folder shortcut, and mounted volume selection" {
+test "Linux header routes Home, the folder shortcut, and mounted MachineVol selection" {
     if !std.os.linux() { return }
     let a = App { place: "/old", home: "/home/me", disk: Disk.new("/old", 0) }
     a.resize(1440.0, 900.0)
@@ -132,4 +132,17 @@ test "Windows picker preserves the current map until a valid selection is ready"
     assert a.filters.query == "" && a.reading && a.jobs.len() == 1 && a.jobs[0] is .Scan
     a.disk.merge(one(0, 1, 0))
     assert path_text(a, 1) == a.disk.path(1)
+}
+
+test "a machine disk maps each mounted MachineVol to its real path" {
+    let vols = [MachineVol { id: 1, path: "/", name: "System disk" }, MachineVol { id: 2, path: "/mnt/data", name: "data" }]
+    let d = Disk.machine(0, copy_vols(vols))
+    assert d.name(0) == "This Computer" && d.path(0) == "/"
+    assert d.name(1) == "System disk" && d.path(1) == "/"
+    assert d.name(2) == "data" && d.path(2) == "/mnt/data"
+    let b = Batch.new()
+    b.add_kid(3, std.bytes.of_str("project").view_of(), true, 0, 0)
+    b.listed.push(Listed { id: 2, loose: 0, files: 0, newest: 0, marks: 0, kids_at: 0, kids_end: 1, links_at: 0 })
+    d.merge(move b)
+    assert d.path(3) == "/mnt/data/project"
 }

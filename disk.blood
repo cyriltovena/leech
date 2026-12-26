@@ -1,6 +1,15 @@
 /// The tree of a disk with its bloat marked, complete or still growing.
 namespace leech
 
+/// One mounted filesystem of a Linux `This Computer` scan: node ids are 1..n in mount order.
+pub struct MachineVol { id: u32, path: str, name: str }
+
+pub fn copy_vols(vs: [MachineVol]) -> Vec<MachineVol> {
+    let out: Vec<MachineVol> = []
+    for v in vs { out.push(MachineVol { id: v.id, path: v.path.clone(), name: v.name.clone() }) }
+    out
+}
+
 @derive(Copy) pub struct EntryId { device: u64 = 0, ino: u64 = 0, seconds: u32 = 0, nanos: u32 = 0 }
 
 @derive(Copy) pub struct Node {
@@ -69,6 +78,8 @@ pub struct Disk {
     files: u64 = 0
     denied: u64 = 0
     now: u32
+    /// The mounted filesystems of a machine disk; empty for a folder scan.
+    vols: Vec<MachineVol> = []
 }
 
 pub fn Disk.new(root: str, now: u32) -> Disk {
@@ -76,6 +87,18 @@ pub fn Disk.new(root: str, now: u32) -> Disk {
     let project = if std.os.target_os() == 2 { windows_project_root(root) }
         else { !root.contains("/.") && !root.contains("/Library") }
     d.nodes[0].role = if project { PROJECT } else { SYSTEM }
+    d
+}
+
+/// A machine disk: node 0 is `This Computer` and each mounted filesystem is a top-level folder.
+pub fn Disk.machine(now: u32, vols: Vec<MachineVol>) -> Disk {
+    let d = Disk.new("/", now)
+    d.vols = copy_vols(vols)
+    if vols.is_empty() { return d }
+    let b = Batch.new()
+    for v in vols { b.add_kid(v.id, std.bytes.of_str(v.name).view_of(), true, 0, 0) }
+    b.listed.push(Listed { id: 0, loose: 0, files: 0, newest: 0, marks: 0, kids_at: 0, kids_end: b.kids.len().to_u32(), links_at: 0 })
+    d.merge(move b)
     d
 }
 
@@ -391,7 +414,10 @@ pub fn Disk.item_at(d: Disk, node: u32) -> Option<u64> {
 }
 
 pub fn Disk.name(d: Disk, node: u32) -> str {
-    if node == 0 { return if d.root.ends_with("/") { d.root.clone() } else { last_part(d.root) } }
+    if node == 0 {
+        if !d.vols.is_empty() { return "This Computer".clone() }
+        return if d.root.ends_with("/") { d.root.clone() } else { last_part(d.root) }
+    }
     let n = d.nodes[node.to_u64()]
     std.text.from_utf8_lossy(d.names.view_range(n.name_at.to_u64(), n.name_at.to_u64() + n.name_len.to_u64()))
 }
@@ -402,6 +428,21 @@ priv fn last_part(path: str) -> str {
 }
 
 pub fn Disk.path(d: Disk, node: u32) -> str {
+    if !d.vols.is_empty() {
+        if node == 0 { return "/".clone() }
+        let out = ""
+        let at = node
+        while at != 0 {
+            let p = d.parent(at)
+            if p == 0 {
+                for v in d.vols { if v.id == at { return "${v.path}$out" } }
+                return "${d.root}$out"
+            }
+            out = "/${d.name(at)}$out"
+            at = p
+        }
+        return out
+    }
     if node == 0 { return d.root.clone() }
     let below = d.below(node)
     if d.root.ends_with("/") { "${d.root}${below[1..below.len()]}" } else { "${d.root}$below" }

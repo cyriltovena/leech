@@ -26,7 +26,10 @@ pub fn main() -> u8 {
         } else if !root.starts_with("/") { root = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", root)) }
         if !(std.sys.Fs.exists(root) ?? false) { std.sys.Stdio.eprintln("leech: $root does not exist"); return 1 }
         let now = seconds_now()
-        let app = App { place: short_place(root, home), home: home.clone(), whole: root == "/" || win && drive_root(root), disk: Disk.new(real_root(root), now), space: space_of(root) }
+        let vols = if std.os.linux() && root == "/" { machine_volumes() } else { Vec.new<MachineVol>() }
+        let disk = if vols.is_empty() { Disk.new(real_root(root), now) } else { Disk.machine(now, copy_vols(vols)) }
+        let space = if vols.is_empty() { space_of(root) } else { machine_space(vols) }
+        let app = App { place: short_place(root, home), home: home.clone(), whole: root == "/" || win && drive_root(root), vols, disk, space }
         if args.len() > 1 && args[1] == "--render" { return leech.shots.run(move app, args.view_of()[2..args.len()]) }
         if args.len() > 1 && args[1] == "--time" { return time_scan(app.disk.root, now, false) }
         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
@@ -71,6 +74,13 @@ pub fn short_place(root: str, home: str) -> str {
 shareable extern service Volume {
     @target(os: "windows") fn free_space(@ptr path: [u16], mut avail: u64, mut total: u64, mut free: u64) -> i32 = "GetDiskFreeSpaceExW"
     @target(os: "linux", os: "macos") fn statfs(path: std.ffi.CStr, @ptr mut out: [u8]) -> i32 = "statfs";
+}
+
+fn machine_space(vols: [MachineVol]) -> Space needs { Volume } {
+    let total: u64 = 0
+    let free: u64 = 0
+    for v in vols { let s = space_of(v.path); total += s.total; free += s.free }
+    Space { total, free }
 }
 
 /// Reads the filesystem size and the space available to an unprivileged user.
@@ -267,10 +277,15 @@ fn session(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: 
     scan.linux_environment()
     defer (move scan).close()
     let root = app.disk.root.clone()
+    if std.os.linux() && root == "/" && app.vols.is_empty() {
+        app.vols = machine_volumes()
+        if !app.vols.is_empty() { app.disk = Disk.machine(app.disk.now, copy_vols(app.vols)) }
+    }
+    let vols = copy_vols(app.vols)
     let again = false
     app.jobs = []
     scope {
-        let reader = fork { scan.run(root) }
+        let reader = fork { if vols.is_empty() { scan.run(root) } else { scan.run_roots(vols) } }
         loop {
             match turn(mut app, mut updates, mut sh, mut scene, scan, jobs, results) {
                 .Rescan => { again = true; break }
