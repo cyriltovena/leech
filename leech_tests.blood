@@ -925,12 +925,32 @@ test "the cutaway projects and picks the same folder and folds back" {
     a.act(.ThreeD(true))
     for _ in 0..60u64 { let _ = a.advance(0.02) }
     assert a.flow.layers.len() == 2
-    let m = a.plane(1)
-    let (x, y) = m.point(a.flow.layers[1].anchor, a.map_rect())
+    let (x, y) = a.plane(1).point(a.flow.layers[1].anchor, a.map_rect())
     assert a.flow_hit(x, y) == Option.Some(2u32)
+    a.act(.Press { x, y, gesture: .Select })
+    a.act(.Hover { x: x - 160.0, y })
+    assert a.flow_hit(x, y) == Option.Some(2u32)
+    a.act(.Release { x, y })
+    assert a.flow.turn < 0.0 && a.picked.is_none()
+
+    a.resize(900.0, 640.0)
+    let (u, v) = a.plane(1).point(a.flow.layers[1].anchor, a.map_rect())
+    a.act(.Hover { x: u, y: v })
+    assert a.hover == Option.Some(2u32)
+    a.act(.Press { x: u, y: v, gesture: .Select })
+    a.act(.Release { x: u, y: v })
+    assert a.picked == Option.Some(2u32) && a.focus == 0
+    a.act(.Press { x: u, y: v, gesture: .Open })
+    a.act(.Release { x: u, y: v })
+    assert a.focus == 2 && a.picked.is_none()
+    a.act(.Up)
+    assert a.focus == 1 && a.flow.open
     a.act(.ThreeD(false))
     for _ in 0..60u64 { let _ = a.advance(0.02) }
     assert a.flow.spread == 0.0 && a.flow.layers.is_empty()
+    let r = a.cells[0].at
+    a.act(.Press { x: r.x + 5.0, y: r.y + 5.0, gesture: .Select })
+    assert a.picked == Option.Some(2u32)
 }
 
 test "the file trace respects cleanup filters and never arms a deletion" {
@@ -1380,6 +1400,10 @@ priv fn map_click(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App, r: 
 test "one click selects a folder and a second rapid click enters it" {
     provide { ui.WindowHost } {
         let a = project_folders()
+        // Neither material is available on this flat map. The cutaway must stay closed.
+        assert !a.liquid && !a.flow.enabled
+        a.act(.ThreeD(true))
+        assert !a.flow.open
         let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
         let sh = ui.Window.headless(.Dark)
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)

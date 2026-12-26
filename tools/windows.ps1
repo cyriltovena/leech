@@ -41,8 +41,8 @@ $null = New-Item -Type Directory -Force -Path "$sample/valid/target", "$sample/o
 [IO.File]::WriteAllText("$sample/ordinary/target/unit.o", 'no')
 New-Item -Type Junction -Path "$sample/loop" -Target $sample | Out-Null
 function Invoke-LeechTest([string]$Arguments, [string]$OutputPath) {
-    $process = Start-Process $exe -ArgumentList "`"$sample`" $Arguments" -PassThru -RedirectStandardOutput $OutputPath
-    if (!$process.WaitForExit(60000)) { $process.Kill(); throw "Timeout for $Arguments" }
+    $process = Start-Process $exe -ArgumentList "`"$sample`" $Arguments" -WindowStyle Hidden -PassThru -RedirectStandardOutput $OutputPath
+    if (!$process.WaitForExit(60000)) { $process.Kill(); $process.WaitForExit(); throw "Timeout for $Arguments" }
     if ($process.ExitCode -ne 0) { throw "Leech failed for $Arguments with exit code $($process.ExitCode)" }
 }
 Invoke-LeechTest '--time' "$ir/scan.txt"
@@ -115,11 +115,16 @@ if ($partial -notmatch '1 linked worktrees') { throw 'Worktree not recognized' }
 # Use the software Direct3D adapter on runners without a physical GPU.
 $env:BLOOD_UI_FORCE_WARP = '1'
 [IO.File]::WriteAllBytes("$sample/video.bin", [byte[]]::new(3000000))
-Invoke-LeechTest '--render 2 2.03 10 120' "$ir/frame.bgra"
-if ((Get-Item "$ir/frame.bgra").Length -lt 1440*900*4) { throw 'Missing offscreen frame' }
-# A scripted scene exits with 6 unless the vessel, halo and cutaway shaders all registered.
-Invoke-LeechTest '--render 3 3.03 10 180 flow' "$ir/flow.bgra"
-if ((Get-Item "$ir/flow.bgra").Length -lt 1440*900*4) { throw 'Missing 3D frame' }
+& {
+    $sample = Join-Path $ir "cutaway-$([guid]::NewGuid())"
+    $null = New-Item -ItemType Directory -Force -Path "$sample/project/assets", "$sample/archive"
+    [IO.File]::WriteAllBytes("$sample/project/assets/clip.mp4", [byte[]]::new(12MB))
+    [IO.File]::WriteAllBytes("$sample/archive/backup.zip", [byte[]]::new(4MB))
+    # The tiny scan plays at 100x. The cutaway opens 55 frames after the scan and unfolds over about 50 more.
+    Invoke-LeechTest '--render 0.75 0.77 100 45' "$ir/frame.bgra"
+    Invoke-LeechTest '--render 2.25 2.27 100 135 flow' "$ir/flow.bgra"
+    & "$PSScriptRoot/windows-frames.ps1" "$ir/frame.bgra" "$ir/flow.bgra"
+}
 
 $app = Start-Process $exe -ArgumentList "`"$sample`"" -PassThru
 try {
