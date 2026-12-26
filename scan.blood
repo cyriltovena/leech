@@ -311,7 +311,7 @@ priv fn Scan.send(s: Scan, mut out: Batch) {
 }
 
 /// Lists one folder into `out` and puts its subfolders on `mine`.
-priv fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
+fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
     let me = Listed { id: job.id, cleanup: job.cleanup, identity: job.identity, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
     if std.os.target_os() == 2 {
         s.list_windows(job, mut buf, mut me, mut mine, mut out)

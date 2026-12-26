@@ -105,6 +105,10 @@ if ($partial -notmatch '1 linked worktrees') { throw 'Worktree not recognized' }
         $out -notmatch '(?m)^\s*44 B\t1\tApp caches\s*$' -or $out -notmatch '(?m)^\s*1 B\t1\tRust builds\s*$') {
         throw 'Bad cache tag classification or inventory'
     }
+    Invoke-LeechTest '--time --recheck' "$ir/recheck.txt"
+    if ($out -match 'Cache recheck' -or (Get-Content "$ir/recheck.txt" -Raw) -notmatch 'Cache recheck: 2 of 2 matched the scan\. Cleanup disabled\.') {
+        throw 'Expected a read-only recheck of the two eligible caches only when requested'
+    }
     $lock = [IO.File]::Open("$sample/good/CACHEDIR.TAG", 'Open', 'Read', 'None')
     try {
         Invoke-LeechTest '--time' "$ir/locked-tag.txt"

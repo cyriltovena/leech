@@ -1267,6 +1267,70 @@ test "Windows cache identity follows the directory, not its name" {
     }
 }
 
+test "Windows rechecks a reviewed cache and its descendants without moving it" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.text.replace(dir.path(), "\\", "/")
+        let path = "$root/GPUCache"
+        let tag = "$path/CACHEDIR.TAG"
+        std.sys.Fs.make_dir_all("$path/sub")?
+        std.sys.Fs.write("$path/sub/file", [1])?
+        std.sys.Fs.write(tag, std.bytes.of_str("Signature: 8a477f597d28d172789f06886806bc55"))?
+        let d = read_disk(root)
+        let it = d.items[0]
+        // TempDir is hidden. Exercise the filesystem checks separately from the selection gate.
+        assert !d.revalidate_windows_cache(it.node) && !d.revalidate_windows_cache(0)
+        assert d.same_windows_cache(it)
+        assert !d.same_windows_cache(Item { identity: EntryId { ino_hi: it.identity.ino_hi ^ 1, ..it.identity }, ..it })
+
+        // Same size and file count, without changing the cache root's timestamp.
+        std.sys.Fs.rename("$path/sub/file", "$path/sub/.git")?
+        assert !d.same_windows_cache(it)
+        std.sys.Fs.rename("$path/sub/.git", "$path/sub/file")?
+        std.sys.Fs.make_dir_all("$path/sub/empty")?
+        assert !d.same_windows_cache(it)
+        let expanded = read_disk(root)
+        assert expanded.same_windows_cache(expanded.items[0])
+        std.sys.Fs.write("$path/sub/file", [1, 2])?
+        assert !expanded.same_windows_cache(expanded.items[0])
+        let resized = read_disk(root)
+        assert resized.same_windows_cache(resized.items[0])
+        std.sys.Fs.write(tag, std.bytes.of_str("Signature: 8a477f597d28d172789f06886806bc54"))?
+        let changed = read_disk(root)
+        assert changed.items.len() == 1 && !resized.same_windows_cache(resized.items[0])
+        let old = changed.items[0]
+        assert changed.same_windows_cache(old)
+        std.sys.Fs.rename(path, "$root/original")?
+        std.sys.Fs.make_dir_all("$path/sub/empty")?
+        std.sys.Fs.write("$path/sub/file", [1, 2])?
+        std.sys.Fs.write(tag, std.bytes.of_str("Signature: 8a477f597d28d172789f06886806bc54"))?
+        assert !changed.same_windows_cache(old) && !changed.can_trash(old.node)
+        assert std.sys.Fs.stat("$root/original/sub/file")?.len == 2
+    }
+}
+
+test "Windows detects a renamed large file and a newly tagged parent" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.text.replace(dir.path(), "\\", "/")
+        let sub = "$root/project/GPUCache/sub"
+        put("$sub/original")?
+        let d = read_disk(root)
+        let it = d.items[0]
+        assert d.same_windows_cache(it)
+        std.sys.Fs.rename("$sub/original", "$sub/renamed")?
+        let renamed = d.same_windows_cache(it)
+        std.sys.Fs.rename("$sub/renamed", "$sub/original")?
+        std.sys.Fs.write("$root/project/CACHEDIR.TAG", std.bytes.of_str("Signature: 8a477f597d28d172789f06886806bc55"))?
+        let retagged = d.same_windows_cache(it)
+        assert !renamed && !retagged
+    }
+}
+
 test "Windows eligibility requires a complete cache, an identity and a safe path" {
     for (name, marks, allowed) in [("tagged", CACHE_TAG, true), (".next", 0, true), ("node_modules", 0, true),
         (".GiT", VENV, false), ("AppData", CMAKE_CACHE, false), ("Windows", VENV, false), ("Editor.app", VENV, false),

@@ -174,6 +174,8 @@ blood lint
 
 Run `./leech "$HOME" --time` to print scan statistics without opening a window. The optional `--render` mode writes raw BGRA frames to standard output. Use sample folders for recordings because paths and file names are visible.
 
+On Windows, `Leech.exe "D:\Projects" --time --recheck` checks eligible caches again after timing the scan. It verifies each cache root’s path and NTFS identity, then compares Git markers and the scanned inventory. Configured Cargo targets stay unverified because their configuration can live outside the cache. Replacing a subfolder with an identical inventory, changing small files without affecting their totals or changing a marker after its check can go undetected. This check never moves files.
+
 [MIT license](LICENSE)
 
 ## Homebrew release

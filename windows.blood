@@ -181,6 +181,102 @@ fn Disk.windows_eligible(d: Disk, it: Item) -> bool {
         classify(name, "", "", 0, d.nodes[folder.parent.to_u64()].marks, true) == .Some(it.kind)
 }
 
+/// Recheck the selection without authorizing a Shell operation. A configured Cargo
+/// target needs evidence from another project, outside this subtree.
+fn Disk.revalidate_windows_cache(d: Disk, node: u32) -> bool needs { std.os.Libc, Folder } {
+    if std.os.target_os() != 2 { return false }
+    let .Some(ix) = d.item_at(node) else { return false }
+    let it = d.items[ix]
+    it.matched && it.windows_eligible && !it.configured && d.windows_eligible(it) && d.same_windows_cache(it)
+}
+
+/// Reopen the reviewed path, including ancestors above the scan root.
+priv fn win_same_directory(path: str, expected: EntryId, created: u64) -> bool needs { std.os.Libc, Folder } {
+    try {
+        let dir = win_open_local(path, true)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = std.sys.stat_meta(dir.borrow().fstat()?)
+        let id = std.sys.FileId { dev: expected.device, low: expected.ino, high: expected.ino_hi }
+        st.file_id() == .Some(id) && st.modified.ns == expected.seconds.to_i64() * 1_000_000_000 + expected.nanos.to_i64() &&
+            win_ntfs(dir.borrow(), path, created)
+    } catch { std.os.Errno { .. } => false }
+}
+
+/// Refresh the parent markers, then visit only the selected subtree. A new Git
+/// checkout deep inside a cache need not change the cache's own timestamp.
+fn Disk.same_windows_cache(d: Disk, it: Item) -> bool needs { std.os.Libc, Folder } {
+    let path = d.path(it.node)
+    let id = std.sys.FileId { dev: it.identity.device, low: it.identity.ino, high: it.identity.ino_hi }
+    if !win_safe_root(path, .Some(id)) { return false }
+    let scan = Scan.new()
+    defer (move scan).close()
+    let buf = std.bytes.Bytes.zeroed(CHUNK)
+    // Replay the original ancestry so that a newly tagged parent cannot be
+    // mistaken for a scan root. Never recurse into a sibling.
+    let chain: Vec<u32> = []
+    let at = it.node
+    while at != 0 { chain.push(at); at = d.parent(at) }
+    let mine: Vec<Work> = [Work { id: 0, path: std.bytes.Bytes.from_vec(std.bytes.of_str(d.root)) }]
+    while !chain.is_empty() {
+        let child = try { chain.pop()? } catch { NotFound {} => return false }
+        let job = try { mine.pop()? } catch { NotFound {} => return false }
+        let parent = d.parent(child)
+        if !win_safe_root(d.path(parent), .None) { return false }
+        let siblings: Vec<Work> = []
+        let listing = Batch.new()
+        scan.list(job, mut buf, mut siblings, mut listing)
+        let name = d.path(child)
+        for next in move siblings {
+            if same(next.path.view_of(), name) { mine.push(move next) }
+        }
+        if mine.len() != 1 || mine[0].win_blocked || mine[0].win_beside != d.nodes[parent.to_u64()].marks { return false }
+    }
+    let created = mine[0].win_created
+    if !win_same_directory(path, it.identity, created) { return false }
+    let root = mine[0].id
+    let pending: std.Map<str, u32> = std.Map.new()
+    pending.insert(path.clone(), it.node)
+    while !mine.is_empty() {
+        let job = try { mine.pop()? } catch { NotFound {} => return false }
+        let folder = std.text.from_utf8_lossy(job.path.view_of())
+        let .Some(node) = pending.remove(folder) else { return false }
+        if !d.is_dir(node) || job.id != root && !win_safe_root(folder, .None) { return false }
+        let out = Batch.new()
+        scan.list(job, mut buf, mut mine, mut out)
+        let me = out.listed[0]
+        if me.skipped || me.denied || (me.marks & GIT) != 0 || (me.marks & BARE) == BARE { return false }
+        if me.id == root && me.identity != it.identity { return false }
+        // Small files are aggregated by the scanner. Check those totals per folder
+        // and match every named entry in the inventory exactly once.
+        let prior = d.nodes[node.to_u64()]
+        let files = me.files.to_u64()
+        let bytes = me.loose
+        let newest = me.newest
+        let child = prior.first
+        while child != NONE {
+            let c = d.nodes[child.to_u64()]
+            pending.insert(d.path(child), child)
+            if c.dir {
+                files += c.files.to_u64()
+                bytes += c.bytes
+                newest = std.num.max(newest, c.newest)
+            }
+            child = c.next
+        }
+        for kid in out.kids {
+            if kid.dir { continue }
+            let start = kid.name_at.to_u64()
+            let name = std.text.from_utf8_lossy(out.names.view_range(start, start + kid.name_len.to_u64()))
+            let .Some(file) = pending.remove("$folder/$name") else { return false }
+            let was = d.nodes[file.to_u64()]
+            if was.dir || kid.bytes != was.bytes || kid.newest != was.newest { return false }
+            bytes += kid.bytes
+        }
+        if me.marks != prior.marks || bytes != prior.bytes || files != prior.files.to_u64() || newest != prior.newest { return false }
+    }
+    pending.is_empty() && win_same_directory(path, it.identity, created)
+}
+
 fn Scan.list_windows(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
     if std.os.target_os() != 2 { return }
     let folder = std.text.from_utf8_lossy(job.path.view_of())
