@@ -89,6 +89,8 @@ Choose **This PC** to see drives, **Folder…** (`Ctrl+O`) to start at the curre
 
 The Windows preview includes the live map, the 3D view, search, filters, worktree inspection and **Show in File Explorer**. It skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The map compiles its shaders with the `d3dcompiler_47.dll` that ships with Windows. If that fails, Leech draws flat tiles or hides the 3D control.
 
+On fixed local drives, Leech checks that `CACHEDIR.TAG` is a regular file starting with the exact 43-byte signature. A tag alone does not make a cache eligible for cleanup. Leech also requires a complete scan and a verified folder identity on NTFS. Nested Git checkouts, linked worktrees and bare repositories rule out cleanup.
+
 For an unprotected, tagged cache already in the scan, a local Cargo project’s `build.target-dir` can identify a direct child of the project or its parent as a Rust build. Names must match exactly. The directory may be shared. Leech does not follow the configured path or infer past environment or command-line overrides.
 
 ## Explore your disk
@@ -171,6 +173,8 @@ blood lint
 ```
 
 Run `./leech "$HOME" --time` to print scan statistics without opening a window. The optional `--render` mode writes raw BGRA frames to standard output. Use sample folders for recordings because paths and file names are visible.
+
+On Windows, `Leech.exe "D:\Projects" --time --recheck` checks eligible caches again after timing the scan. It verifies each cache root’s path and NTFS identity, then compares Git markers and the scanned inventory. Configured Cargo targets stay unverified because their configuration can live outside the cache. Replacing a subfolder with an identical inventory, changing small files without affecting their totals or changing a marker after its check can go undetected. This check never moves files.
 
 [MIT license](LICENSE)
 

@@ -33,6 +33,10 @@ priv const OPTIONS: u64 = 0x21
 /// Lists a folder with sizes and times, hundreds of entries per call.
 pub shareable extern service Folder {
     @target(os: "windows") priv fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    @target(os: "windows") priv fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
+    @target(os: "windows") priv fn file_time(handle: u64, mut created: u64, access: u64, write: u64) -> i32 = "GetFileTime"
+    @target(os: "windows") priv fn volume_info(handle: u64, label: u64, label_size: u32, serial: u64, component: u64, flags: u64, @ptr mut fs: [u16], size: u32) -> i32 = "GetVolumeInformationByHandleW"
+    @target(os: "windows") priv fn final_path(handle: u64, @ptr mut path: [u16], size: u32, flags: u32) -> u32 = "GetFinalPathNameByHandleW"
     @target(os: "windows") priv fn open_dir(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32, template_handle: u64) -> u64 = "CreateFileW"
     @target(os: "windows") priv fn case_info(handle: u64, kind: u32, mut info: WinCaseInfo, size: u32) -> i32 = "GetFileInformationByHandleEx"
     @target(os: "windows") priv fn close_dir(handle: u64) -> i32 = "CloseHandle"
@@ -104,7 +108,14 @@ priv fn entry_at(raw: [u8], at: u64) -> Entry {
 pub const NONE: u32 = 0xFFFF_FFFF
 
 /// A folder to list.
-priv struct Work { id: u32, path: std.bytes.Bytes, cargo_project: u32 = NONE, identity: EntryId = EntryId {}, cleanup: u8 = CLEANUP_NORMAL }
+priv struct Work {
+    id: u32, path: std.bytes.Bytes, cargo_project: u32 = NONE, identity: EntryId = EntryId {}, cleanup: u8 = CLEANUP_NORMAL
+    win_beside: u16 = 0
+    win_direct: bool = false
+    win_created: u64 = 0
+    win_blocked: bool = false
+    win_cache_root: Option<(u64, std.sys.FileId)> = .None
+}
 
 /// One listed folder. Its own entries are `kids[kids_at..kids_end]` and `links[links_at..links_end]`.
 @derive(Copy) priv struct Listed {
@@ -138,6 +149,8 @@ pub struct Batch { cargo_targets: Vec<(u32,str)> = [], listed: Vec<Listed>, kids
 
 fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.bytes.Bytes.new() } }
 
+priv struct WinCheck { before: u64 = 0, folder: str = "", id: Option<std.sys.FileId> = .None }
+
 pub struct Scan {
     priv todo: std.sync.Channel<Work>
     priv found: std.sync.Channel<Batch>
@@ -146,6 +159,9 @@ pub struct Scan {
     priv next_id: std.sync.Atomic<u32>
     priv idle: std.sync.Atomic<u32>
     priv stop: std.sync.Atomic<bool>
+    priv win_requests: std.sync.Atomic<u64>
+    priv win_last: std.sync.Atomic<u64>
+    priv win_check: std.sync.Mutex<WinCheck>
     priv linux_roots: Vec<str> = []
 }
 
@@ -154,11 +170,13 @@ pub fn Scan.new() -> Scan {
         todo: std.sync.Channel.unbounded<Work>(), found: std.sync.Channel.unbounded<Batch>()
         open: std.sync.Atomic.new(0u64), next_id: std.sync.Atomic.new(1u32)
         idle: std.sync.Atomic.new(0u32), stop: std.sync.Atomic.new(false)
+        win_requests: std.sync.Atomic.new(0u64), win_last: std.sync.Atomic.new(0u64), win_check: std.sync.Mutex.new(WinCheck {})
     }
 }
 
 pub fn Scan.close(move s: Scan) {
-    let Scan { todo, found, .. } = move s
+    let Scan { todo, found, win_check, .. } = move s
+    let _ = std.sync.Mutex.into_inner(move win_check)
     (move todo).release()
     (move found).release()
 }
@@ -293,7 +311,7 @@ priv fn Scan.send(s: Scan, mut out: Batch) {
 }
 
 /// Lists one folder into `out` and puts its subfolders on `mine`.
-priv fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
+fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
     let me = Listed { id: job.id, cleanup: job.cleanup, identity: job.identity, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
     if std.os.target_os() == 2 {
         s.list_windows(job, mut buf, mut me, mut mine, mut out)
@@ -453,8 +471,10 @@ priv fn linked_tree(dir: std.os.DirFd) -> bool needs { std.os.Libc } {
 }
 
 /// Only the fixed header is significant. See https://bford.info/cachedir/
+priv const CACHE_HEADER: str = "Signature: 8a477f597d28d172789f06886806bc55"
+
 priv fn valid_cache_tag(dir: std.os.DirFd, ino: u64) -> bool needs { std.os.Libc } {
-    let header = "Signature: 8a477f597d28d172789f06886806bc55"
+    let header = CACHE_HEADER
     try {
         let file = dir.open_at_bytes("CACHEDIR.TAG", marker_flags(), 0)?
         defer std.os.close_quiet(move file)

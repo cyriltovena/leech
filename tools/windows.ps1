@@ -80,6 +80,44 @@ if ($partial -notmatch '1 linked worktrees') { throw 'Worktree not recognized' }
     if ((Get-Content "$ir/cargo-case.txt" -Raw) -notmatch '(?m)^\s*15 B\t4\tRust builds\s*$') { throw 'Cargo name case or manifest type changed the scan totals' }
 }
 
+# A tag must be a regular file with the exact prefix. Invalid entries still count as files and bytes.
+& {
+    $sample = Join-Path $ir ("leech-tags-" + [guid]::NewGuid())
+    $tag = 'Signature: 8a477f597d28d172789f06886806bc55'
+    foreach ($dir in 'good','short','wrong/target','folder/CACHEDIR.TAG','cargo/target',
+                     'plain/sub/.GiT','linked/sub','bare/sub/Refs','bare/sub/OBJECTS') {
+        $null = New-Item -ItemType Directory -Force -Path "$sample/$dir"
+    }
+    # Neither a tag nor a familiar cache name overrides a nested Git repository.
+    foreach ($dir in 'plain','linked','bare') { [IO.File]::WriteAllText("$sample/$dir/CACHEDIR.TAG", $tag) }
+    [IO.File]::WriteAllText("$sample/linked/sub/.git", 'gitdir: C:\example\.git\worktrees\feature')
+    [IO.File]::WriteAllText("$sample/bare/sub/head", 'ref: refs/heads/main')
+    [IO.File]::WriteAllText("$sample/good/CACHEDIR.TAG", "$tag#")
+    [IO.File]::WriteAllText("$sample/short/CACHEDIR.TAG", $tag.Substring(0, 42))
+    [IO.File]::WriteAllText("$sample/wrong/target/CACHEDIR.TAG", $tag.Substring(0, 42) + '0')
+    [IO.File]::WriteAllText("$sample/folder/x", 'x')
+    [IO.File]::WriteAllText("$sample/cargo/Cargo.toml", '')
+    [IO.File]::WriteAllText("$sample/cargo/target/CACHEDIR.TAG", 'x')
+    Invoke-LeechTest '--time' "$ir/tags.txt"
+    $out = Get-Content "$ir/tags.txt" -Raw
+    $inventory = '^11 files, \d+ nodes, 0 private, 321 B, '
+    if ($out -notmatch ($inventory + '45 B bloat in 2 items') -or $out -notmatch '1 linked worktrees' -or
+        $out -notmatch '(?m)^\s*44 B\t1\tApp caches\s*$' -or $out -notmatch '(?m)^\s*1 B\t1\tRust builds\s*$') {
+        throw 'Bad cache tag classification or inventory'
+    }
+    Invoke-LeechTest '--time --recheck' "$ir/recheck.txt"
+    if ($out -match 'Cache recheck' -or (Get-Content "$ir/recheck.txt" -Raw) -notmatch 'Cache recheck: 2 of 2 matched the scan\. Cleanup disabled\.') {
+        throw 'Expected a read-only recheck of the two eligible caches only when requested'
+    }
+    $lock = [IO.File]::Open("$sample/good/CACHEDIR.TAG", 'Open', 'Read', 'None')
+    try {
+        Invoke-LeechTest '--time' "$ir/locked-tag.txt"
+        if ((Get-Content "$ir/locked-tag.txt" -Raw) -notmatch ($inventory + '1 B bloat in 1 items')) {
+            throw 'A locked tag must not identify a cache or change the inventory'
+        }
+    } finally { $lock.Dispose() }
+}
+
 # A shared target only changes the label of an existing tagged cache.
 & {
     $sample = Join-Path $ir ("leech-cargo-config-" + [guid]::NewGuid())
@@ -97,13 +135,13 @@ if ($partial -notmatch '1 linked worktrees') { throw 'Worktree not recognized' }
         [IO.File]::WriteAllBytes("$sample/$($b[0])", [byte[]]::new($b[1]))
     }
     foreach ($case in @(
-        @('', '', 'configured.txt', '54 B\t2', '189 B\t5', 'Configured target not identified'),
-        @('project/.cargo/config', '[build', 'shared.txt', '54 B\t2', '189 B\t5', 'Shared target must remain identified by another valid project'),
-        @('other-project/.cargo/config', '[build', 'legacy.txt', '1 B\t1', '242 B\t6', 'Ambiguous or invalid declaration must keep both original categories'),
-        @('project/.cargo/config', "build.target-dir = '../bad-dir'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache bad-dir reclassified as a Rust build'),
-        @('project/.cargo/config', "build.target-dir = '../bad-empty'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache bad-empty reclassified as a Rust build'),
-        @('project/.cargo/config', "build.target-dir = '../bad-sig'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache bad-sig reclassified as a Rust build'),
-        @('project/.cargo/config', "build.target-dir = '../AppData'", 'protected-cargo.txt', '1 B\t1', '242 B\t6', 'Invalid or protected cache AppData reclassified as a Rust build')
+        @('', '', 'configured.txt', '54 B\t2', '116 B\t2', 'Configured target not identified'),
+        @('project/.cargo/config', '[build', 'shared.txt', '54 B\t2', '116 B\t2', 'Shared target must remain identified by another valid project'),
+        @('other-project/.cargo/config', '[build', 'legacy.txt', '1 B\t1', '169 B\t3', 'Ambiguous or invalid declaration must keep both original categories'),
+        @('project/.cargo/config', "build.target-dir = '../bad-dir'", 'protected-cargo.txt', '1 B\t1', '169 B\t3', 'Invalid or protected cache bad-dir reclassified as a Rust build'),
+        @('project/.cargo/config', "build.target-dir = '../bad-empty'", 'protected-cargo.txt', '1 B\t1', '169 B\t3', 'Invalid or protected cache bad-empty reclassified as a Rust build'),
+        @('project/.cargo/config', "build.target-dir = '../bad-sig'", 'protected-cargo.txt', '1 B\t1', '169 B\t3', 'Invalid or protected cache bad-sig reclassified as a Rust build'),
+        @('project/.cargo/config', "build.target-dir = '../AppData'", 'protected-cargo.txt', '1 B\t1', '169 B\t3', 'Invalid or protected cache AppData reclassified as a Rust build')
     )) {
         if ($case[0]) { [IO.File]::WriteAllText("$sample/$($case[0])", $case[1]) }
         Invoke-LeechTest '--time' "$ir/$($case[2])"
@@ -196,6 +234,12 @@ $null = New-Item -ItemType Directory -Path "$sample/refs", "$sample/objects", "$
 [IO.File]::WriteAllText("$sample/target/file", 'x')
 Invoke-LeechTest '--time' "$ir/bare.txt"
 if ((Get-Content "$ir/bare.txt" -Raw) -notmatch '^3 files, [^\r\n]*0 B bloat in 0 items') { throw 'Expected a protected bare repository' }
+
+# A skipped Git marker still protects the repository. Never follow its target.
+Rename-Item -LiteralPath "$sample/objects" -NewName 'store'
+$null = New-Item -Type Junction -Path "$sample/objects" -Target $sample
+Invoke-LeechTest '--time' "$ir/bare-link.txt"
+if ((Get-Content "$ir/bare-link.txt" -Raw) -notmatch '^3 files, [^\r\n]*0 B bloat in 0 items') { throw 'A junction hid a bare repository' }
 
 # A protected ancestor must still block a direct scan, even with different casing.
 foreach ($path in @('AppData/LibraryClients', 'aPpDaTa/libraryClients', 'lIBRary/client', 'Example.APP/client')) {

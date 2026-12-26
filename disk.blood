@@ -1,7 +1,7 @@
 /// The tree of a disk with its bloat marked, complete or still growing.
 namespace leech
 
-@derive(Copy) pub struct EntryId { device: u64 = 0, ino: u64 = 0, seconds: u32 = 0, nanos: u32 = 0 }
+@derive(Copy, Eq) pub struct EntryId { device: u64 = 0, ino: u64 = 0, ino_hi: u64 = 0, seconds: u32 = 0, nanos: u32 = 0 }
 
 @derive(Copy) pub struct Node {
     /// Bytes in and below the node.
@@ -34,6 +34,8 @@ priv const MANAGED_DATA: u8 = 5
 /// One folder worth inspecting. Some require the owning tool for cleanup.
 @derive(Copy) pub struct Item {
     identity: EntryId = EntryId {}
+    /// Evidence from a completed scan only. Windows cleanup remains disabled.
+    windows_eligible: bool = false
     node: u32
     kind: Kind
     configured: bool = false
@@ -234,8 +236,9 @@ pub fn Disk.finish(mut d: Disk) {
     // Protect ordinary checkouts, worktrees and managed installs inside generic caches.
     // Leech never moves the Trash itself, so its contents must not hide its size.
     let candidates = std.mem.replace(mut d.items, [])
-    for item in candidates {
+    for item in mut candidates {
         let node = d.nodes[item.node.to_u64()]
+        if std.os.target_os() == 2 { item.windows_eligible = d.windows_eligible(item) }
         if item.inspect_only || !item.kind.drains() || ((node.marks & GIT) == 0 && !node.contains_managed) { d.items.push(item) }
     }
     for node in d.trees { d.items.push(Item { node, kind: .Tree }) }

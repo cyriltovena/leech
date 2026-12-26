@@ -10,7 +10,7 @@ pub fn main() -> u8 {
             if args[0] == "--menu-bar" { return Skin.menu_bar().to_u8() }
             if args[0] == "--menu-scan" {
                 if home == "/" || !home.starts_with("/") { return 2 }
-                return time_scan(real_root("/"), seconds_now(), true)
+                return time_scan(real_root("/"), seconds_now(), .Menu)
             }
         }
         let root = if !args.is_empty() { args[0].clone() } else if win { windows_start(home) }
@@ -28,7 +28,10 @@ pub fn main() -> u8 {
         let now = seconds_now()
         let app = App { place: short_place(root, home), home: home.clone(), whole: root == "/" || win && drive_root(root), disk: Disk.new(real_root(root), now), space: space_of(root) }
         if args.len() > 1 && args[1] == "--render" { return leech.shots.run(move app, args.view_of()[2..args.len()]) }
-        if args.len() > 1 && args[1] == "--time" { return time_scan(app.disk.root, now, false) }
+        if args.len() > 1 && args[1] == "--time" {
+            let recheck = win && args.len() == 3 && args[2] == "--recheck"
+            return time_scan(app.disk.root, now, if recheck { .Recheck } else { .Time })
+        }
         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
         defer (move jobs).release()
         let results: std.sync.Channel<Done> = std.sync.Channel.unbounded()
@@ -196,8 +199,10 @@ fn run_tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
     } catch { std.sys.IoError { .. } => "$program did not start" }
 }
 
+@derive(Copy, Eq) priv enum ScanReport { Time, Menu, Recheck }
+
 /// `leech ROOT --time` prints how long a scan takes, without a window.
-fn time_scan(root: str, now: u32, menu: bool) -> u8 needs { std.sys.Env, std.tasks.Tasks, std.os.Libc, Folder, std.sys.Stdio, Skin } {
+priv fn time_scan(root: str, now: u32, report: ScanReport) -> u8 needs { std.sys.Env, std.tasks.Tasks, std.os.Libc, Folder, std.sys.Stdio, Skin } {
     let d = Disk.new(root, now)
     let scan = Scan.new()
     scan.linux_environment()
@@ -210,12 +215,21 @@ fn time_scan(root: str, now: u32, menu: bool) -> u8 needs { std.sys.Env, std.tas
     }
     let read = std.perf.now_ns()
     d.finish()
-    if menu && std.os.target_os() == 1 { return save_summary(d) }
+    if report == .Menu && std.os.target_os() == 1 { return save_summary(d) }
     let done = std.perf.now_ns()
     let out = "${count_text(d.files)} files, ${count_text(d.nodes.len())} nodes, ${count_text(d.denied)} private, ${size_text(d.bytes(0))}, ${size_text(d.bloat(0))} bloat in ${d.items.len() - d.trees.len()} items\nread ${(read - start) / 1_000_000} ms, finish ${(done - read) / 1_000_000} ms\n"
     if std.os.target_os() == 2 { out.push("Sizes are logical file lengths, not estimates of space freed.\n") }
     out.push("  ${d.trees.len()} linked worktrees\n")
     for k in KINDS { let s = d.sums[k.ix()]; if s.count > 0 { out.push("  ${size_text(s.bytes)}\t${s.count}\t${k.label()}\n") } }
+    if report == .Recheck {
+        let (checked, matched) = (0u64, 0u64)
+        for it in d.items {
+            if !it.windows_eligible { continue }
+            checked += 1
+            if d.revalidate_windows_cache(it.node) { matched += 1 }
+        }
+        out.push("Cache recheck: $matched of $checked matched the scan. Cleanup disabled.\n")
+    }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 1 }
     0
 }
