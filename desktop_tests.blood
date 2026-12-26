@@ -23,6 +23,7 @@ test "Linux picker and FileManager1 preserve path bytes rather than shell or URI
     assert reveal_items("/tmp/avec café#%?'\\x") == "['file:///tmp/avec%20caf%C3%A9%23%25%3F%27%5Cx']"
 }
 
+@tag("linux")
 test "Linux navigation keeps the current scan on cancel or error and resets it only on success" {
     if !std.os.linux() { return }
     let a = App { place: "/old", home: "/home/me", disk: Disk.new("/old", 11), busy: true, reading: true }
@@ -51,6 +52,7 @@ test "Linux navigation keeps the current scan on cancel or error and resets it o
     assert a.disk.now == 12 && a.filters.query == "" && a.reading && a.jobs[0] is .Scan
 }
 
+@tag("linux")
 test "Linux locations accept real directories and reject files or stale mount selections" {
     if !std.os.linux() { return }
     provide { std.sys.Host, std.os.Libc, Volume } {
@@ -73,6 +75,7 @@ test "Linux locations accept real directories and reject files or stale mount se
     }
 }
 
+@tag("linux")
 test "Linux header routes Home, the folder shortcut, and mounted volume selection" {
     if !std.os.linux() { return }
     let a = App { place: "/old", home: "/home/me", disk: Disk.new("/old", 0) }

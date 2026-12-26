@@ -164,6 +164,8 @@ Pass an existing macOS release executable to preserve its architectures and skip
 
 ## Development
 
+On Windows x64 use Blood 0.0.23, Git for Windows, Clang and the Visual Studio C++ tools. Run `blood pkg fetch` first. Windows CI lists tests guarded for other platforms with `blood test --list --tag macos,linux`, then runs `blood test --skip-tag macos --skip-tag linux`. The separate packaged app checks cover junctions and Direct3D.
+
 ```sh
 blood test
 blood check
