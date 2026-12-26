@@ -149,7 +149,23 @@ Each layout gets a fresh temporary tree of one-byte files. The wide layout puts 
 
 Record the build IDs, Windows build, CPU, RAM, storage model and sample count with the aggregate results. Investigate increases above 10% in median read time or 15% in sampled peak private memory before setting CI limits.
 
-For separate cold trials, retain an equivalent fixture and run one build per fresh boot, alternating builds. Record the cache conditions. For UI trials, use the same GPU, driver, window size and map view. Measure the 95th percentile of intervals between presented frames during the scan. In separate trials, time cancellation from the cancel action until the scan worker joins. Report the method and sample counts for each trial.
+Windows CI uses `-Smoke` with 100 files per layout and one measured pair to check scan output and counts without reporting performance.
+
+For separate cold trials, prepare one fixture before rebooting. Save the returned path locally and keep the tree intact across trials.
+
+```powershell
+./tools/windows-benchmark.ps1 -Prepare -Layout deep -Files 100000
+```
+
+After each fresh boot, set `$fixture` to that path and run one trusted build, alternating builds between boots. Match the layout and file count used during preparation.
+
+```powershell
+./tools/windows-benchmark.ps1 -Candidate ./dist/Leech.exe -Root $fixture -Layout deep -Files 100000
+```
+
+The script reads the existing tree once without warming it up, writing to it or deleting it. Only the operator can attest to the cache conditions. Record them with each result and remove the prepared fixture manually after the trials.
+
+For UI trials, use the same GPU, driver, window size and map view. Measure the 95th percentile of intervals between presented frames during the scan. In separate trials, time cancellation from the cancel action until the scan worker joins. Report the method and sample counts for each trial.
 
 ## Build for macOS
 
