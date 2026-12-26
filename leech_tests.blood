@@ -74,7 +74,7 @@ test "only a regular cache tag with the specified header identifies a cache" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leech")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let root = dir.path()
+        let root = if std.os.target_os() == 2 { std.text.replace(dir.path(), "\\", "/") } else { dir.path() }
         for name in ["valid", "invalid", "short", "linked", "directory"] { put("$root/$name/data")? }
         let header = "Signature: 8a477f597d28d172789f06886806bc55\n# cache"
         let tag: Vec<u8> = []
