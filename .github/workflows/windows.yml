@@ -7,6 +7,7 @@ on:
       - package.lock
       - tools/windows.ps1
       - packaging/folder_windows.c
+      - tools/windows-benchmark.ps1
       - packaging/material_windows.c
       - tools/blood-ui-windows-materials.patch
       - .github/workflows/windows.yml
@@ -58,6 +59,9 @@ jobs:
       - name: Link and test Leech on Windows x64
         shell: pwsh
         run: ./tools/windows.ps1
+      - name: Check the scan benchmark on small fixtures
+        shell: pwsh
+        run: ./tools/windows-benchmark.ps1 -Baseline ./dist/Leech.exe -Candidate ./dist/Leech.exe -Files 100 -Samples 1 -Smoke
       - uses: actions/upload-artifact@v7.0.2
         if: github.event_name != 'pull_request'
         with:

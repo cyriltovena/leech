@@ -135,6 +135,38 @@ Copy the Blood distribution license and notices into that directory as shown in 
 
 The pinned Blood UI has no custom Direct3D shaders. The script applies `tools/blood-ui-windows-materials.patch` to the copy of the UI sources in `ir-win` before it compiles them. The patch is specific to the pinned revision, so review it when you upgrade Blood. A plain `blood build` on Windows skips the patch and draws flat tiles.
 
+### Windows scan benchmark
+
+Run the opt-in comparison in PowerShell 7.4 or later with two trusted builds on the same machine. Use a local NTFS temp directory with enough space for a million small files.
+
+```powershell
+foreach ($count in 100000, 1000000) {
+    ./tools/windows-benchmark.ps1 -Baseline ./preview/Leech.exe -Candidate ./dist/Leech.exe -Files $count
+}
+```
+
+Each layout gets a fresh temporary tree of one-byte files. The wide layout puts all files in the root. The deep layout spreads them evenly along a chain of 100 directories. Both builds scan the same tree with `--time` before cleanup. The first pair warms the cache. Five measured pairs alternate which build runs first. The script checks file and directory counts and reports median read and finish times in milliseconds and the highest sampled private memory in bytes. Short scans can miss the peak.
+
+Record the build IDs, Windows build, CPU, RAM, storage model and sample count with the aggregate results. Investigate increases above 10% in median read time or 15% in sampled peak private memory before setting CI limits.
+
+Windows CI uses `-Smoke` with 100 files per layout and one measured pair to check scan output and counts without reporting performance.
+
+For separate cold trials, prepare one fixture before rebooting. Save the returned path locally and keep the tree intact across trials.
+
+```powershell
+./tools/windows-benchmark.ps1 -Prepare -Layout deep -Files 100000
+```
+
+After each fresh boot, set `$fixture` to that path and run one trusted build, alternating builds between boots. Match the layout and file count used during preparation.
+
+```powershell
+./tools/windows-benchmark.ps1 -Candidate ./dist/Leech.exe -Root $fixture -Layout deep -Files 100000
+```
+
+The script reads the existing tree once without warming it up, writing to it or deleting it. Only the operator can attest to the cache conditions. Record them with each result and remove the prepared fixture manually after the trials.
+
+For UI trials, use the same GPU, driver, window size and map view. Measure the 95th percentile of intervals between presented frames during the scan. In separate trials, time cancellation from the cancel action until the scan worker joins. Report the method and sample counts for each trial.
+
 ## Build for macOS
 
 Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 or later and [Blood](https://blood-lang.org). The project pins Blood 0.0.23 and the UI library revision.
