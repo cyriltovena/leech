@@ -64,6 +64,8 @@ pub struct App {
     matches_only: bool = false
     results: Vec<u32> = []
     oldest: bool = false
+    /// The match that went unchanged for longest while the age filter is on, or `NONE`.
+    eldest: u32 = NONE
     reviews: std.Map<u32, Review> = std.Map.new()
     checking: Option<u32> = .None
     page: u64 = 0
@@ -240,9 +242,13 @@ fn App.refilter(mut a: App) {
 fn App.collect_results(mut a: App) {
     a.results.clear()
     a.page = 0
+    a.eldest = NONE
+    let since = a.disk.now
     for i in 0..a.disk.items.len() {
         let it = a.disk.items[i]
-        if it.matched { a.results.push(i.to_u32()) }
+        if !it.matched { continue }
+        a.results.push(i.to_u32())
+        if a.filters.age != 0 && !a.filters.trees && it.touched != 0 && it.touched < since { a.eldest = it.node; since = it.touched }
     }
     if a.oldest {
         let items: view Vec<Item> = a.disk.items
@@ -610,6 +616,7 @@ fn App.start_scan(mut a: App, root: str, now: u32) {
     a.mouse = .None
     a.reviews = std.Map.new()
     a.results.clear()
+    a.eldest = NONE
     a.page = 0
     a.matches_only = false
     a.zoom = 1.0
