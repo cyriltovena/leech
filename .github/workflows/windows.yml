@@ -9,6 +9,8 @@ on:
       - packaging/Leech.ico
       - packaging/folder_windows.c
       - packaging/material_windows.c
+      - packaging/install-windows.ps1
+      - packaging/test-install-windows.ps1
       - tools/blood-ui-windows-materials.patch
       - .github/workflows/windows.yml
   pull_request:
@@ -81,6 +83,9 @@ jobs:
       - name: Link and test Leech on Windows x64
         shell: pwsh
         run: ./tools/windows.ps1
+      - name: Test the Windows installer
+        shell: pwsh
+        run: ./packaging/test-install-windows.ps1
       - uses: actions/upload-artifact@v7.0.2
         if: github.event_name != 'pull_request'
         with:

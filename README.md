@@ -173,6 +173,18 @@ Copy the Blood distribution license and notices into that directory as shown in 
 
 The pinned Blood UI has no custom Direct3D shaders. The script applies `tools/blood-ui-windows-materials.patch` to the copy of the UI sources in `ir-win` before it compiles them. The patch is specific to the pinned revision, so review it when you upgrade Blood. A plain `blood build` on Windows skips the patch and draws flat tiles.
 
+### Install the Windows preview for the current user
+
+The preview stays portable: extract `leech-<version>-windows-x64.zip` from Releases and run **Leech.exe**. `packaging\install-windows.ps1` is an optional per-user installer that copies that package into `%LOCALAPPDATA%\Programs\Leech` and creates a Start Menu shortcut so Windows Search finds Leech.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\install-windows.ps1 -Source .\leech-0.1.11-windows-x64.zip
+```
+
+It accepts only the release ZIP layout (`leech-<version>-windows-x64.zip`, or its extracted folder) and checks the ZIP against the `SHA256SUMS` file from the same release (`-ChecksumFile` defaults to `SHA256SUMS` next to the ZIP). It copies only the files listed in the package (`Leech.exe`, `README.md`, `LICENSE`, `Blood-LICENSE.txt`, `THIRD-PARTY-NOTICES.md`, `UNICODE-LICENSE.txt`) and leaves any other file in the install folder untouched.
+
+The install folder is added to the user PATH only with `-AddToPath`; `-DesktopShortcut` adds a Desktop shortcut. `-Uninstall` removes the installed files, the shortcuts the installer created and the PATH entry. A local `dist` folder from `tools\windows.ps1` can be installed with `-Source dist`.
+
 ## Build for macOS
 
 Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 or later and [Blood](https://blood-lang.org). The project pins Blood 0.0.25 and the UI library revision.
