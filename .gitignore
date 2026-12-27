@@ -1,4 +1,6 @@
 .blood/
+.tools/
+/ir-win/
 /leech
 /leech.next
 .DS_Store
