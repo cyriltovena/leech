@@ -1,5 +1,7 @@
 # Leech 🩸
 
+[![BloodPkg](https://bloodpkg.org/badge/cyriltovena/leech.svg)](https://bloodpkg.org/pkg/cyriltovena/leech/)
+
 **[Explore the interactive disk map →](https://leech-mac.vercel.app/)**
 
 A native disk explorer written with [Blood](https://github.com/anomalyco/blood). Leech uses Metal on macOS, Vulkan on Linux and Direct3D 12 on Windows.
