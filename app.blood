@@ -702,6 +702,20 @@ pub fn App.advance(mut a: App, dt: f32) -> bool {
     moving || liquid
 }
 
+/// Nanoseconds between two frames. When only liquid moves, the slower it moves, the fewer it needs.
+pub fn App.pause(a: App) -> u64 {
+    if !a.calm { return 0 }
+    let slow = true
+    for c in a.cells {
+        if c.group { continue }
+        // A level on its way crosses its vessel in less than a second.
+        if (c.speed * c.at.h).abs() > 60.0 { return 12_000_000 }
+        if c.stir > 0.1 || c.light > 0.0 || c.push[0].abs() + c.push[1].abs() + c.push[2].abs() > 8.0 { slow = false }
+    }
+    for b in a.bars { if b.stir > 0.1 { slow = false } }
+    if slow { 45_000_000 } else { 30_000_000 }
+}
+
 pub fn size_text(bytes: u64) -> str {
     let b = bytes.to_f64()
     if b >= 1.0e12 { return "${fixed(b / 1.0e12, 2)} TB" }
