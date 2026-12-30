@@ -64,7 +64,11 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Up)
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .Rescan)
     if std.os.target_os() == 2 { v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }, .ScanHere) }
-    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BG, 1.0)) }) }) { mut v =>
+    // As a style this goes through the library's general shader and takes a quarter of the GPU time of a frame.
+    let ground = a.liquid && std.os.target_os() == 1
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: if ground { .None } else { .Some(ink(BG, 1.0)) } }) }) { mut v =>
+        // Larger than any window: while its edge is dragged, the library shows the last frame at the new size.
+        if ground { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 16384.0, 16384.0), material: GROUND, fill: ink(BG, 1.0) }) }
         v.col("left", ui.Box { w: .Fixed(mw + PAD), h: .Fill, pad: ui.Insets { left: PAD } }) { mut v =>
             crumbs(a, mut v, mw)
             v.stack("map", ui.Box { w: .Fixed(mw), h: .Fixed(mh), style: v.style(ui.Style { clip_children: true }) }) { mut v => map(a, mut v, mw, mh) }

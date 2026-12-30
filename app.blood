@@ -93,6 +93,8 @@ pub struct App {
     /// Seconds that the scan took so far.
     took: f32 = 0.0
     time: f32 = 0.0
+    /// Nothing but liquid moves, so fewer frames will do.
+    calm: bool = false
     copy_path: Option<str> = .None
     jobs: Vec<Job> = []
 }
@@ -663,7 +665,7 @@ fn App.advance_bars(mut a: App, dt: f32) -> bool {
 /// Moves everything on by `dt` seconds. False when nothing moves any more.
 pub fn App.advance(mut a: App, dt: f32) -> bool {
     let moving = a.step_flow(dt) || a.reading
-    if a.advance_bars(dt) { moving = true }
+    let liquid = a.advance_bars(dt)
     if a.reading {
         if a.stale > 0.0 {
             a.stale += dt
@@ -692,11 +694,12 @@ pub fn App.advance(mut a: App, dt: f32) -> bool {
         if c.seen < 1.0 { c.seen = std.num.min(1.0, c.seen + dt * 3.0); moving = true }
         if c.off() > 0.0006 { c.now = between(c.now, c.rest, ease); moving = true } else { c.now = c.rest }
         c.at = part_in(c.now, frame(a.cells, c.up, w, h, false))
-        if !c.group && c.flow(dt) { moving = true }
+        if !c.group && c.flow(dt) { liquid = true }
         a.cells[i] = c
     }
-    if moving { a.time += dt }
-    moving
+    a.calm = !moving
+    if moving || liquid { a.time += dt }
+    moving || liquid
 }
 
 pub fn size_text(bytes: u64) -> str {

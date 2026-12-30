@@ -996,12 +996,14 @@ test "the pointer stirs the liquid under it without a click and the waves settle
     assert a.cells[0].stir > 0.0 && a.cells[0].contact < 0.25
     scene.input_with(mut a, .Move { x: 550.0, y: 145.0 }, draw, test_action)
     assert a.cells[0].contact > 0.75
-    let _ = a.advance(1.0 / 60.0)
+    assert a.advance(1.0 / 60.0) && a.calm
     assert a.cells[0].wave[1].abs() > 0.0
     assert a.picked.is_none() && a.jobs.is_empty()
     a.act(.Leave)
     for _ in 0..1500u64 { let _ = a.advance(1.0 / 60.0) }
     assert a.cells[0].stir == 0.0 && !a.advance(1.0 / 60.0)
+    a.zoom = 0.5
+    assert a.advance(1.0 / 60.0) && !a.calm
 }
 
 priv fn path_disk() -> Disk {
