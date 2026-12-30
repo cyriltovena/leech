@@ -336,6 +336,10 @@ fn turn(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.
             }
             scene.invalidate()
         }
+        if std.os.target_os() == 1 {
+            let at: buf<f32> = std.buf.filled<f32>(2, 0.0)
+            if Skin.title_click(sh.core.host_handle(), mut std.buf.slice_mut<f32>(mut at, 0, 2)) { Skin.title_answer(sh.core.host_handle(), title_bar(scene, at[0], at[1])) }
+        }
         if std.mem.replace(mut app.copy_path, .None) is .Some(path) {
             let _ = sh.clipboard_write(usual_path(path))
         }
