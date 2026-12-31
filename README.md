@@ -143,6 +143,12 @@ On macOS and Windows, move the pointer over a file to light up the veins in the 
 
 ![Leech flat map with sample files and three folders to review](docs/treemap.jpg)
 
+Use **Rescan** after a build or download. **Root since last scan** shows the net size change and the three largest gains, if any. Leech compares the root’s immediate folders and groups files directly under the root as **Files in root**. Each folder includes its descendants and grouped small files. A folder that shrank or disappeared reduces the net total. The comparison covers the whole scan even when you zoom in or filter the map.
+
+Leech compares two complete scans of the same root path in this window. Switching roots, a partial scan or closing the window clears the baseline. A rename can show growth at the new path with no net change. Equal-size edits are invisible. The summary is read-only and uses the same sizes as the map.
+
+![Rescan shows 38 MB of net growth and the largest gains in Workspace, Media and Exports](docs/rescan.png)
+
 Switch to **3D** to follow a large file through its parent folders. Each layer has its own size scale.
 
 ![Leech showing the path from a sample workspace to node_modules](docs/leech.png)
