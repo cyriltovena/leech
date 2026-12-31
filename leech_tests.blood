@@ -309,7 +309,10 @@ priv fn read_disk_mode(root: str, review: bool) -> Disk needs { std.tasks.Tasks,
     defer (move scan).close()
     scope {
         let reader = fork { scan.run(root) }
-        while scan.next() is .Some(b) { d.merge(move b) }
+        while scan.next() is .Some(b) {
+            d.merge(move b)
+            assert d.late.is_empty()
+        }
         reader.join_ok()
     }
     d.finish()
@@ -1604,6 +1607,8 @@ test "Windows recheck accounts for every branch of a wide cache" {
             std.sys.Fs.make_dir_all("$cache/p$i/sub")?
             std.sys.Fs.write("$cache/p$i/sub/data", [1])?
         }
+        let plain = read_disk(root)
+        assert plain.files == 145 && plain.nodes.len() == 292
         let d = read_disk_mode(root, true)
         let it = d.items[0]
         assert d.same_windows_cache(it)

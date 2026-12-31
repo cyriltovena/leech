@@ -302,6 +302,8 @@ priv fn list_all(s: Scan) needs { std.os.Libc, Folder } {
     let out = Batch.new()
     let sent = std.perf.now_ns()
     loop {
+        // Keep the batch open while more work is already queued.
+        if mine.is_empty() && s.todo.try_recv() is .Ok(got) { mine.push(move got) }
         if mine.is_empty() {
             // Nobody may wait for this batch while this worker sleeps.
             s.send(mut out)
@@ -321,6 +323,8 @@ priv fn list_all(s: Scan) needs { std.os.Libc, Folder } {
         if s.open.fetch_sub(1, .AcqRel) == 1 { s.send(mut out); s.todo.close() }
         // Give the older half away, which has the larger subtrees, when somebody has nothing to do.
         if mine.len() > 1 && s.idle.load(.Acquire) > 0 {
+            // Publish parents first so the merger needn't retry their children on every batch.
+            s.send(mut out)
             let half = mine.len() / 2
             let given: u64 = 0
             let keep: Vec<Work> = []
