@@ -155,7 +155,15 @@ pub struct Batch {
 
 fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.bytes.Bytes.new() } }
 
-priv struct WinCheck { before: u64 = 0, folder: str = "", id: Option<std.sys.FileId> = .None }
+priv struct WinCheck {
+    before: u64 = 0, folder: str = "", id: Option<std.sys.FileId> = .None
+    dir: Option<std.os.DirFd> = .None
+}
+
+fn WinCheck.close(move check: WinCheck) needs { std.os.Libc } {
+    let WinCheck { dir, .. } = move check
+    if move dir is .Some(h) { std.os.DirFd.close_quiet(move h) }
+}
 
 pub struct Scan {
     priv todo: std.sync.Channel<Work>
@@ -167,6 +175,7 @@ pub struct Scan {
     priv stop: std.sync.Atomic<bool>
     /// Only explicit review collects cache identities.
     priv win_review: bool = false
+    priv win_revalidating: bool = false
     priv win_requests: std.sync.Atomic<u64>
     priv win_last: std.sync.Atomic<u64>
     priv win_check: std.sync.Mutex<WinCheck>
@@ -182,9 +191,9 @@ pub fn Scan.new() -> Scan {
     }
 }
 
-pub fn Scan.close(move s: Scan) {
+pub fn Scan.close(move s: Scan) needs { std.os.Libc } {
     let Scan { todo, found, win_check, .. } = move s
-    let _ = std.sync.Mutex.into_inner(move win_check)
+    WinCheck.close(std.sync.Mutex.into_inner(move win_check))
     (move todo).release()
     (move found).release()
 }
@@ -219,6 +228,10 @@ pub fn Scan.run(s: Scan, root: str) needs { std.tasks.Tasks, std.os.Libc, Folder
     let _ = s.todo.send(Work { id: 0, path, cleanup })
     let n = std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS)
     std.tasks.parallel_for(n, |_: u64| -> () { list_all(s) })
+    // The UI can keep the scan alive until the next rescan.
+    if s.win_review {
+        s.win_check.with(|mut last: WinCheck| -> () { WinCheck.close(std.mem.replace(mut last, WinCheck {})) })
+    }
     s.found.close()
 }
 

@@ -53,6 +53,14 @@ priv fn win_may_be_bare(dir: std.os.DirFd) -> bool needs { std.os.Libc } {
     true
 }
 
+priv fn win_child(dir: std.os.DirFd, part: str, check_parents: bool) -> std.os.DirFd needs { std.os.Libc, Folder } fails { std.os.Errno } {
+    if !win_present(dir.borrow(), true) || part == "" || part.ends_with(".") || part.ends_with(" ") ||
+        part.contains(":") || part.contains("\\") || win_skip_name(part) || check_parents && win_may_be_bare(dir) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    dir.open_dir_at_nofollow(part)?
+}
+
 /// Start at the drive root. OPEN_REPARSE_POINT alone only protects the last component.
 priv fn win_open_local(folder: str, check_parents: bool) -> std.os.DirFd needs { std.os.Libc, Folder } fails { std.os.Errno } {
     let denied = std.os.Errno { code: std.os.EPERM }
@@ -60,17 +68,17 @@ priv fn win_open_local(folder: str, check_parents: bool) -> std.os.DirFd needs {
         folder.byte(1) != ':' || folder.byte(2) != '/' { fail denied }
     let root = folder[0..3].clone()
     if Folder.drive_type(win_wide(root).view_of()) != 3 { fail denied } // DRIVE_FIXED
-    let dir = std.os.DirFd.open_dir_nofollow(root)?
+    win_walk(std.os.DirFd.open_dir_nofollow(root)?, folder[3..folder.len()].clone().split("/"), 0, check_parents)?
+}
+
+priv fn win_walk(move dir: std.os.DirFd, parts: Vec<str>, start: u64, check_parents: bool) -> std.os.DirFd needs { std.os.Libc, Folder } fails { std.os.Errno } {
     errdefer std.os.DirFd.close_quiet(move dir)
-    for part in folder[3..folder.len()].clone().split("/") {
-        if !win_present(dir.borrow(), true) || part == "" || part.ends_with(".") || part.ends_with(" ") ||
-            part.contains(":") || part.contains("\\") || win_skip_name(part) { fail denied }
-        if check_parents && win_may_be_bare(dir) { fail denied }
-        let sub = dir.open_dir_at_nofollow(part)?
+    for i in start..parts.len() {
+        let sub = win_child(dir, parts[i], check_parents)?
         std.os.DirFd.close_quiet(move dir)
         dir = move sub
     }
-    if !win_present(dir.borrow(), true) { fail denied }
+    if !win_present(dir.borrow(), true) { fail std.os.Errno { code: std.os.EPERM } }
     move dir
 }
 
@@ -90,13 +98,42 @@ fn Scan.win_recheck(s: Scan, folder: str, id: std.sys.FileId) -> bool needs { st
     // Avoid serializing unrelated caches. This hint never authorizes a match.
     if s.win_last.swap(id.low, .Relaxed) != id.low { return win_safe_root(folder, .Some(id)) }
     let ticket = s.win_requests.fetch_add(1, .AcqRel)
-    s.win_check.with(|mut last: WinCheck| -> bool {
-        if ticket < last.before && last.id == .Some(id) && last.folder == folder { return true }
-        let before = s.win_requests.load(.Acquire)
-        let ok = win_safe_root(folder, .Some(id))
-        last = if ok { WinCheck { before, folder: folder.clone(), id: .Some(id) } } else { WinCheck {} }
-        ok
+    s.win_check.with(|mut last: WinCheck| -> bool { s.win_parent(mut last, ticket, folder, id) })
+}
+
+priv fn Scan.win_parent(s: Scan, mut last: WinCheck, ticket: u64, folder: str, id: std.sys.FileId) -> bool needs { std.os.Libc, Folder } {
+    if ticket < last.before && last.id == .Some(id) && last.folder == folder { return true }
+    last.id = .None
+    let before = s.win_requests.load(.Acquire)
+    try {
+        let dir = win_open_local(folder, s.win_revalidating)?
+        errdefer std.os.DirFd.close_quiet(move dir)
+        if std.sys.stat_meta(dir.borrow().fstat()?).file_id() != .Some(id) {
+            std.os.DirFd.close_quiet(move dir)
+            return false
+        }
+        let checked = WinCheck { before, folder: folder.clone(), id: .Some(id), dir: .Some(move dir) }
+        WinCheck.close(std.mem.replace(mut last, move checked))
+        true
+    } catch { std.os.Errno { .. } => false }
+}
+
+/// Open the first child while the verified parent is held. Each worker owns
+/// its child handle and checks all remaining components independently.
+priv fn Scan.win_open(s: Scan, path: str, cache: Option<(u64, std.sys.FileId)>) -> std.os.DirFd needs { std.os.Libc, Folder } fails { std.os.Errno } {
+    let .Some((end, id)) = cache else { return win_open_local(path, s.win_revalidating)? }
+    let denied = std.os.Errno { code: std.os.EPERM }
+    if end >= path.len() || path.byte(end) != '/' || end + 1 == path.len() { fail denied }
+    let root = path[0..end].clone()
+    let parts = path[end + 1..path.len()].clone().split("/")
+    let ticket = s.win_requests.fetch_add(1, .AcqRel)
+    let result = s.win_check.with(|mut last: WinCheck| -> Option<std.os.DirFd> {
+        if !s.win_parent(mut last, ticket, root, id) { return .None }
+        let .Some(parent) = last.dir else { return .None }
+        try { .Some(win_child(parent, parts[0], s.win_revalidating)?) } catch { std.os.Errno { .. } => .None }
     })
+    let .Some(dir) = move result else { fail denied }
+    win_walk(move dir, parts, 1, s.win_revalidating)?
 }
 
 /// Reject redirected drives and aliases. The handle must name the inventoried path on NTFS.
@@ -140,7 +177,7 @@ fn win_cache_tag(dir: std.os.DirFd, write: u64, size: u64, mut buf: std.bytes.By
 @derive(Eq) priv struct WinFile { name: str, bytes: u64, created: u64, written: u64 }
 
 /// During explicit review, record identities for candidate caches and their subfolders.
-priv fn win_cache(folder: str, job: Work, tag_write: u64, tag_size: u64, mut me: Listed, mut buf: std.bytes.Bytes) -> EntryId needs { std.os.Libc, Folder } {
+fn Scan.win_cache(s: Scan, folder: str, job: Work, tag_write: u64, tag_size: u64, mut me: Listed, mut buf: std.bytes.Bytes) -> EntryId needs { std.os.Libc, Folder } {
     if job.id == 0 || job.win_blocked || (me.marks & GIT) != 0 || (me.marks & BARE) == BARE { return EntryId {} }
     let parts = folder.split("/")
     let n = parts.len()
@@ -150,7 +187,7 @@ priv fn win_cache(folder: str, job: Work, tag_write: u64, tag_size: u64, mut me:
         classify(parts[n - 1], parts[n - 2], grand, me.marks, job.win_beside, true).is_some()
     if tag_write == 0 && !candidate { return EntryId {} }
     try {
-        let dir = win_open_local(folder, false)?
+        let dir = s.win_open(folder, job.win_cache_root)?
         defer std.os.DirFd.close_quiet(move dir)
         let st = std.sys.stat_meta(dir.borrow().fstat()?)
         let .Some(id) = st.file_id() else { return EntryId {} }
@@ -246,9 +283,9 @@ fn recycle_windows_cache(move cache: WinReview, closing: std.sync.Atomic<bool>) 
 }
 
 /// Reopen the reviewed path, including ancestors above the scan root.
-priv fn win_same_directory(path: str, expected: EntryId, created: u64) -> bool needs { std.os.Libc, Folder } {
+priv fn Scan.win_same_directory(s: Scan, path: str, expected: EntryId, created: u64, cache: Option<(u64, std.sys.FileId)>) -> bool needs { std.os.Libc, Folder } {
     try {
-        let dir = win_open_local(path, true)?
+        let dir = s.win_open(path, cache)?
         defer std.os.DirFd.close_quiet(move dir)
         let st = std.sys.stat_meta(dir.borrow().fstat()?)
         let id = std.sys.FileId { dev: expected.device, low: expected.ino, high: expected.ino_hi }
@@ -265,6 +302,7 @@ fn WinReview.unchanged(mut cache: WinReview) -> bool needs { std.tasks.Tasks, st
     if !win_safe_root(path, .Some(id)) { return false }
     let scan = Scan.new()
     scan.win_review = true
+    scan.win_revalidating = true
     defer (move scan).close()
     let buf = std.bytes.Bytes.zeroed(16385)
     // Replay the original ancestry so that a newly tagged parent cannot be
@@ -286,8 +324,7 @@ fn WinReview.unchanged(mut cache: WinReview) -> bool needs { std.tasks.Tasks, st
         if mine.len() != 1 || mine[0].win_blocked || mine[0].win_beside != cache.parents[at].1 { return false }
     }
     let created = mine[0].win_created
-    // More than four workers mostly contend on the same NTFS ancestors.
-    let workers = std.num.clamp(std.os.cpu_count(), 1, 4)
+    let workers = std.num.clamp(std.os.cpu_count(), 1, MAX_WORKERS)
     let next = std.sync.Channel.unbounded<Vec<Work>>()
     defer (move next).release()
     while !mine.is_empty() {
@@ -319,11 +356,11 @@ fn WinReview.unchanged(mut cache: WinReview) -> bool needs { std.tasks.Tasks, st
             for child in move children { mine.push(move child) }
         }
     }
-    cache.folders.is_empty() && win_same_directory(path, cache.identity, created)
+    cache.folders.is_empty() && scan.win_same_directory(path, cache.identity, created, .None)
 }
 
 priv fn Scan.check_folder(s: Scan, job: Work, prior: WinFolder, mut buf: std.bytes.Bytes, mut mine: Vec<Work>) -> bool needs { std.os.Libc, Folder } {
-    if !win_same_directory(std.text.from_utf8_lossy(job.path.view_of()), prior.identity, job.win_created) { return false }
+    if !s.win_same_directory(std.text.from_utf8_lossy(job.path.view_of()), prior.identity, job.win_created, job.win_cache_root) { return false }
     let out = Batch.new()
     s.list(job, mut buf, mut mine, mut out)
     let me = out.listed[0]
@@ -432,7 +469,7 @@ fn Scan.list_windows(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Liste
     let complete = !me.denied && !me.skipped && !s.stop.load(.Acquire)
     if s.win_review {
         let blocked = job.win_blocked || me.denied || (me.marks & BARE) == BARE || job.id == 0 && !win_safe_root(folder, .None)
-        if complete { me.identity = win_cache(folder, job, tag_write, tag_size, mut me, mut buf) }
+        if complete { me.identity = s.win_cache(folder, job, tag_write, tag_size, mut me, mut buf) }
         let id = me.identity
         if id.device != 0 {
             // FindFirstFileEx does not guarantee enumeration order.

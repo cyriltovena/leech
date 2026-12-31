@@ -1569,6 +1569,30 @@ test "Windows recheck detects a small file change hidden by folder totals" {
     }
 }
 
+test "Windows verifies the cache root again when recording a child identity" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder } {
+        let tmp = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.text.replace(tmp.path(), "\\", "/")
+        let child = "$path/sub"
+        std.sys.Fs.make_dir_all(child)?
+        let scan = Scan.new()
+        defer (move scan).close()
+        let buf = std.bytes.Bytes.zeroed(16385)
+        let mine: Vec<Work> = []
+        let out = Batch.new()
+        scan.list(Work { id: 0, path: std.bytes.Bytes.from_vec(std.bytes.of_str(path)) }, mut buf, mut mine, mut out)
+        let job = mine.pop()?
+        let .Some(id) = std.sys.Fs.stat(path)?.file_id() else { assert false; return }
+        let b = one(job.id, NONE, 0)
+        job.win_cache_root = .Some((path.len(), id))
+        assert scan.win_cache(child, job, 0, 0, mut b.listed[0], mut buf).device == id.dev
+        job.win_cache_root = .Some((path.len(), std.sys.FileId { high: id.high ^ 1, ..id }))
+        assert scan.win_cache(child, job, 0, 0, mut b.listed[0], mut buf) == EntryId {}
+    }
+}
+
 test "Windows recheck accounts for every branch of a wide cache" {
     if std.os.target_os() != 2 { return }
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
