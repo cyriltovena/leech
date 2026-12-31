@@ -1616,6 +1616,73 @@ test "Windows uses the selected drive, normalizes separators and skips links and
     assert classify("go-build", "Local", "AppData", 0, 0, false) == Option.Some(Kind.Go)
 }
 
+test "Windows Cleanup opens from the active tab and requires an explicit choice" {
+    if std.os.target_os() != 2 { return }
+    let a = project_folders()
+    a.resize(1440.0, 900.0)
+    a.disk.items[0].windows_eligible = true
+    a.disk.items[1].windows_eligible = true
+    a.disk.items[1].configured = true
+    let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut a, .Down { x: 1190.0, y: 190.0 }, draw, test_action)
+    scene.input_with(mut a, .Up { x: 1190.0, y: 190.0 }, draw, test_action)
+    assert a.cleanup.stage == .Choose && a.cleanup.candidates == [6u32]
+    a.act(.SelectCache(5))
+    a.act(.Recycle)
+    a.act(.DeletePermanently)
+    assert a.cleanup.selected.is_empty() && a.cleanup.stage == .Choose && a.jobs.is_empty()
+    a.act(.SelectCache(6))
+    a.act(.ConfirmDelete)
+    a.act(.DeletePermanently)
+    a.act(.DeletePermanently)
+    a.act(.Recycle)
+    a.act(.Rescan)
+    assert a.cleanup.stage == .Confirm && a.jobs.is_empty()
+    a.act(.Up)
+    assert a.cleanup.stage == .Choose && a.cleanup.selected == [6u32]
+    a.act(.Up)
+    assert a.cleanup.stage == .Closed && a.jobs.is_empty()
+    a.act(.Pick(5))
+    a.act(.WindowsCleanup)
+    assert a.cleanup.candidates.is_empty()
+    a.act(.Up)
+    a.act(.Pick(6))
+    a.act(.WindowsCleanup)
+    assert a.cleanup.selected == [6u32]
+    a.act(.DeletePermanently)
+    a.act(.ConfirmDelete)
+    a.act(.ConfirmDelete)
+    assert a.busy && a.cleanup.stage == .Running && a.jobs.len() == 1
+    assert a.jobs[0] is .WindowsCleanup { action: .Permanent, nodes, .. } && nodes == [6u32]
+}
+
+test "Windows Cleanup reports mixed results and removes only successful folders" {
+    if std.os.target_os() != 2 { return }
+    let a = project_folders()
+    a.disk.items[0].windows_eligible = true
+    a.disk.items[1].windows_eligible = true
+    a.act(.Trees(true))
+    a.act(.Trees(false))
+    assert !a.filters.trees && a.cleanup.stage == .Closed
+    a.act(.WindowsCleanup)
+    a.act(.SelectCache(6))
+    a.act(.SelectCache(5))
+    a.act(.Recycle)
+    a.act(.Up)
+    a.act(.Home)
+    assert a.busy && a.jobs.len() == 1
+    let .WindowsCleanup { disk, nodes, action: .Recycle } = a.jobs.pop()? else { assert false; return }
+    assert nodes == [6u32, 5u32]
+    disk.remove(6)
+    a.take(.WindowsCleaned { disk: move disk, problems: ["", "Changed"] })
+    assert !a.busy && a.cleanup.stage == .Finished && a.cleanup.problems[1] == "Changed"
+    assert a.disk.bytes(6) == 0 && a.disk.bytes(5) > 0 && a.results.len() == 4
+    a.act(.Up)
+    assert a.cleanup.stage == .Closed && a.jobs.is_empty()
+}
+
 test "cleanup checks the scanned directory identity before moving a path" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("leech")?

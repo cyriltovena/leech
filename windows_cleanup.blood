@@ -1,0 +1,151 @@
+namespace leech
+
+@derive(Copy, Eq) pub enum CleanupAction { Recycle, Permanent }
+@derive(Copy, Eq) enum CleanupStage { Closed, Choose, Confirm, Running, Finished }
+
+struct WindowsCleanup {
+    stage: CleanupStage = .Closed
+    candidates: Vec<u32> = []
+    selected: Vec<u32> = []
+    action: CleanupAction = .Recycle
+    problems: Vec<str> = []
+}
+
+/// A picked folder scopes the dialog to that folder. Never silently substitute
+/// the other matches when the user picked a protected item.
+fn App.open_cleanup(mut a: App) {
+    if std.os.target_os() != 2 || a.busy || a.reading || a.navigating || a.filters.trees { return }
+    let review = WindowsCleanup { stage: .Choose }
+    for index in a.results {
+        let it = a.disk.items[index.to_u64()]
+        if !it.windows_eligible || it.configured || !it.matched || it.gone { continue }
+        if a.picked is .Some(node) {
+            if node != it.node { continue }
+            review.selected.push(node)
+        }
+        review.candidates.push(it.node)
+    }
+    a.cleanup = move review
+}
+
+/// While the dialog is open, map gestures and navigation cannot change the selection.
+fn App.cleanup_action(mut a: App, msg: Msg) {
+    let stage = a.cleanup.stage
+    if stage == .Running { return }
+    match msg {
+        .Up => {
+            if stage == .Confirm { a.cleanup.stage = .Choose }
+            else { a.cleanup = WindowsCleanup {} }
+        }
+        .SelectCache(node) if stage == .Choose && a.cleanup.candidates.contains(node) => {
+            for i in 0..a.cleanup.selected.len() {
+                if a.cleanup.selected[i] == node {
+                    let _ = a.cleanup.selected.try_remove(i)
+                    return
+                }
+            }
+            a.cleanup.selected.push(node)
+        }
+        .DeletePermanently if stage == .Choose && !a.cleanup.selected.is_empty() => a.cleanup.stage = .Confirm
+        .Recycle if stage == .Choose => a.submit_cleanup(.Recycle)
+        .ConfirmDelete if stage == .Confirm => a.submit_cleanup(.Permanent)
+        _ => {}
+    }
+}
+
+/// Lend the worker the original scan for revalidation without copying a whole volume.
+priv fn App.submit_cleanup(mut a: App, action: CleanupAction) {
+    if a.cleanup.selected.is_empty() || a.busy || a.reading || a.navigating { return }
+    a.busy = true
+    a.cleanup.stage = .Running
+    a.cleanup.action = action
+    let disk = std.mem.replace(mut a.disk, Disk.new("", 0))
+    a.jobs.push(.WindowsCleanup { disk: move disk, nodes: a.cleanup.selected.clone(), action })
+}
+
+fn Disk.clean_windows_cache(d: Disk, node: u32, action: CleanupAction) -> str needs { std.os.Libc, Folder } {
+    if std.os.target_os() != 2 || !d.revalidate_windows_cache(node) { return "Changed or protected. Rescan before cleanup." }
+    let .Some(ix) = d.item_at(node) else { return "No longer a cleanup candidate." }
+    let id = d.items[ix].identity
+    let path = win_wide(d.path(node))
+    if Folder.clean_cache(path.view_of(), id.device, id.ino, id.ino_hi, if action == .Permanent { 1 } else { 0 }) == 1 { return "" }
+    if action == .Recycle { "Could not recycle. Check the drive’s Recycle Bin settings." }
+    else { "Could not finish deleting. Rescan to check the folder." }
+}
+
+priv fn cleanup_dialog(a: App, mut v: ui.View<Msg>) {
+    let review: view WindowsCleanup = a.cleanup
+    let choose = review.stage == .Choose
+    let finished = review.stage == .Finished
+    let confirm = review.stage == .Confirm
+    let empty = review.candidates.is_empty()
+    let count = if choose { review.candidates.len() } else { review.selected.len() }
+    let h = if empty || review.stage == .Running { 212.0 } else { std.num.min(540.0, 220.0 + 76.0 * count.to_f32()) }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Up)
+    v.row("cleanupModal", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(ink(BG, 1.0)) }) }) { mut v =>
+        v.space()
+        let border = v.style(ui.Style { radius: 14.0, bg: .Some(ink(SOLID, 1.0)), border_w: 1.0, border: .Some(ink(0x513339, 1.0)) })
+        v.col("dialog", ui.Box { w: .Fixed(668.0), h: .Fixed(h), gap: 14.0, pad: ui.Insets.xy(24.0, 24.0), style: border }) { mut v =>
+            let heading = if finished { "Cleanup results" } else if confirm { "Permanently delete these folders?" }
+                else if review.stage == .Running { "Cleaning up…" } else { "Review cleanup" }
+            v.text("heading", heading, font(mut v, 23.0, ui.FACE_SEMIBOLD, 1.0))
+            if review.stage == .Running {
+                v.text("progress", "Rechecking each folder before cleanup…", font(mut v, 14.0, ui.FACE_MEDIUM, 0.8))
+                return
+            }
+            let help = if finished { "Review the result for each folder below." }
+                else if empty && a.picked.is_some() { "This item is for inspection only. Close its details to review other folders." }
+                else if empty { "No eligible caches match this view. Cleanup requires complete cache folders on a local NTFS drive." }
+                else if confirm { "This bypasses the Recycle Bin and removes all contents. You can’t undo this action." }
+                else { "Select cache folders to remove, including all their contents. Check each path carefully." }
+            v.text_box("help", help, .Fixed(618.0), .Hug, font(mut v, 14.0, ui.FACE_REGULAR, 0.85))
+            if empty { v.space() } else {
+                v.scroll(if choose { "candidates" } else { "selection" }, ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                    let nodes: view Vec<u32> = if choose { review.candidates } else { review.selected }
+                    for i in 0..nodes.len() {
+                        let node = nodes[i]
+                        let checked = choose && review.selected.contains(node)
+                        let style = v.style(ui.Style { radius: 7.0, bg: .Some(ink(if checked { 0x513339 } else { BG }, 1.0)), hover_bg: if choose { .Some(ink(LIFTED, 1.0)) } else { .None } })
+                        v.row_ix(i, ui.Box { w: .Fixed(604.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 10.0), style }) { mut v =>
+                            if choose {
+                                v.on_click(.SelectCache(node))
+                                v.text("check", if checked { "☑" } else { "☐" }, font(mut v, 20.0, ui.FACE_REGULAR, 1.0))
+                            }
+                            v.col("details", ui.Box { w: .Fixed(if choose { 458.0 } else { 574.0 }), gap: 4.0 }) { mut v =>
+                                v.text_box("path", std.text.replace(a.disk.path(node), "/", "\\"), .Fill, .Hug, font(mut v, 13.0, ui.FACE_MEDIUM, 1.0))
+                                if finished {
+                                    let result = if review.problems[i] != "" { review.problems[i].clone() }
+                                        else if review.action == .Permanent { "Deleted permanently" } else { "Moved to Recycle Bin" }
+                                    v.text("result", result, font(mut v, 12.5, ui.FACE_REGULAR, 0.8))
+                                }
+                            }
+                            if choose { v.space(); v.text("size", size_text(a.disk.bytes(node)), font(mut v, 13.0, ui.FACE_MEDIUM, 0.85)) }
+                        }
+                    }
+                }
+            }
+            v.row("actions", ui.Box { align: .Center, gap: 10.0, h: .Fixed(36.0) }) { mut v =>
+                v.button_box("cancel", if finished || empty { "Close" } else if confirm { "Back" } else { "Cancel" }, .Fixed(82.0), .Fixed(36.0), control(mut v, true), .Up)
+                v.space()
+                if finished || empty { return }
+                let bytes: u64 = 0
+                for node in review.selected { bytes += a.disk.bytes(node) }
+                v.text("total", "${review.selected.len()} selected · ${size_text(bytes)}", font(mut v, 13.0, ui.FACE_MEDIUM, 0.9))
+                if confirm {
+                    // Keep the confirmation clear of the first click, even on a double-click.
+                    let danger = v.style(ui.Style { radius: 6.0, font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), color: .Some(ink(BONE, 1.0)), bg: .Some(ink(FRESH, 1.0)) })
+                    v.button_box("confirm", "Delete forever", .Fixed(156.0), .Fixed(36.0), danger, .ConfirmDelete)
+                } else if review.selected.is_empty() {
+                    let disabled = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), color: .Some(ink(BONE, 0.45)), text_trim: .Cap })
+                    v.text_box("deleteHint", "Delete permanently…", .Fixed(158.0), .Hug, disabled)
+                    v.text_box("recycleHint", "Move to Recycle Bin", .Fixed(156.0), .Hug, disabled)
+                } else {
+                    v.button_box("delete", "Delete permanently…", .Fixed(158.0), .Fixed(36.0), control(mut v, false), .DeletePermanently)
+                    v.button_box("recycle", "Move to Recycle Bin", .Fixed(156.0), .Fixed(36.0), control(mut v, true), .Recycle)
+                }
+            }
+        }
+        v.describe_dialog()
+        v.space()
+    }
+}

@@ -127,11 +127,22 @@ Choose **This PC** to see drives, **Folder…** (`Ctrl+O`) to start at the curre
 
 **Rescan** (`Ctrl+R`) scans the entire map again and refreshes the scan time and free space. In **Flat**, open a subfolder and press `Ctrl+Shift+R` to scan only that folder and its contents. It becomes the new map root. Use **Folder…** to reopen a parent. If the folder or drive is unavailable, Leech keeps the current map.
 
-The Windows preview includes the live map, the 3D view, search, filters, worktree inspection and **Show in File Explorer**. Leech skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The map compiles its shaders with the `d3dcompiler_47.dll` that ships with Windows. If that fails, Leech draws flat tiles or hides the 3D control.
+The Windows preview includes the live map, the 3D view, search, filters, worktree inspection and **Show in File Explorer**. Leech skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. The map compiles its shaders with the `d3dcompiler_47.dll` that ships with Windows. If that fails, Leech draws flat tiles or hides the 3D control.
 
 Use **Copy Path** (`Ctrl+Shift+C`) to copy the full path of the item in the inspector. From the 3D file list, choose **Inspect selected file** first. With the inspector closed, the shortcut copies the current folder’s path.
 
-On fixed local drives, Leech checks that `CACHEDIR.TAG` is a regular file starting with the exact 43-byte signature. Ordinary scans do not collect NTFS cache identities. A tag never authorizes cleanup. Incomplete caches and caches containing Git checkouts, linked worktrees or bare repositories are excluded.
+### Windows cleanup
+
+In builds with **Cleanup…**, click it to review eligible folders in the current results. If you already picked a folder, the dialog shows only that folder. Check the full paths and select the folders to remove. **Cancel** or Escape closes the review without changing files.
+
+![Windows cleanup dialog with one cache selected](docs/windows-cleanup.png)
+
+- **Move to Recycle Bin** lets you restore the folder from Windows. If the drive cannot recycle it, Leech reports the failure and never retries as a permanent deletion.
+- **Delete permanently…** opens a second confirmation. **Delete forever** removes the selected folders and their contents without using the Recycle Bin. This cannot be undone. **Back** returns to the selection.
+
+The desktop scan records cache identities on fixed local NTFS drives. Leech checks that `CACHEDIR.TAG` is a regular file starting with the exact 43-byte signature. A tag alone never authorizes cleanup. Scan roots, individual files, incomplete caches, configured Cargo targets and caches containing Git checkouts, linked worktrees or bare repositories stay out of cleanup.
+
+Close applications that might change these folders. Leech rechecks each cache and its contents before asking Windows to act. The check cannot detect every change with the same file counts and sizes or prevent changes during the Shell operation. Review the result for each folder. If a permanent deletion fails partway through, rescan to see what remains.
 
 For an unprotected, tagged cache already in the scan, a local Cargo project’s `build.target-dir` can identify a direct child of the project or its parent as a Rust build. Names must match exactly. The directory may be shared. Leech does not follow the configured path or infer past environment or command-line overrides.
 
@@ -157,7 +168,7 @@ Switch to **3D** to follow a large file through its parent folders. Each layer h
 
 ![Leech showing a folder and a file in the cleanup review](docs/review.jpg)
 
-- In **Cleanup**, check multiple folders across pages. In 3D, open **Review folders** first. Select **Review** to see the paths and combined size. Use **Back** to edit the selection.
+- On macOS and Linux, in **Cleanup**, check multiple folders across pages. In 3D, open **Review folders** first. Select **Review** to see the paths and combined size. Use **Back** to edit the selection.
 - Click **This Mac** to clear the file trace and return to the root. Drag the 3D map to turn it.
 
 **Check each path before you move it.** Leech uses file and folder names to identify cleanup candidates. A match can still contain files you need. On macOS, the confirmation moves the selected files or folders to the Trash. Each move can succeed or fail independently. Leech never empties the Trash. The size estimate can differ from the space you recover.

@@ -15,12 +15,17 @@ priv const EBB: f32 = 0.95
 priv const REFRESH: f32 = 0.16
 
 @derive(Copy) pub enum TrashTarget { Cache, File, Folder { bytes: u64, files: u32 } }
-pub enum Job { Scan, Check { node: u32, path: str, online: bool }, Trash { node: u32, path: str, identity: EntryId, target: TrashTarget }, Reveal { path: str }, OpenFolder { path: str }, Browse { path: str }, ListVolumes, Navigate { path: str, mount: Option<u64> } }
-pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, problem: str }, Volumes(Vec<Mount>), Navigated(Navigation) }
+pub enum Job { Scan, Check { node: u32, path: str, online: bool }, Trash { node: u32, path: str, identity: EntryId, target: TrashTarget }, Reveal { path: str }, OpenFolder { path: str }, Browse { path: str }, ListVolumes, Navigate { path: str, mount: Option<u64> },
+    WindowsCleanup { disk: Disk, nodes: Vec<u32>, action: CleanupAction }
+}
+pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, problem: str }, Volumes(Vec<Mount>), Navigated(Navigation),
+    WindowsCleaned { disk: Disk, problems: Vec<str> }
+}
 
 @derive(Copy, Eq) pub enum Gesture { Select, Extend, Open, Menu }
 
 @derive(Eq) pub enum Msg {
+    WindowsCleanup, SelectCache(u32), Recycle, DeletePermanently, ConfirmDelete,
     ToggleFolder(u32), ToggleItem(u32), ClearBulk, ReviewBulk, MoveBulk, FileLocation, ReviewList, ThreeD(bool), Replay, Pause, Detail, Large, Trace(u32), Release { x: f32, y: f32 },
     Trees(bool), CheckTree(bool), Search(str), Size(u64), StirCategory { kind: Kind, x: f32 }, Category(Kind), ResetFilters, Layout(bool), Sort, Page(bool), Locate,
     Hover { x: f32, y: f32 }, Leave, Press { x: f32, y: f32, gesture: Gesture }, Go(u32), Up, Age(u64), Pick(u32), Drain, Reveal, OpenFolder, CopyPath, Rescan,
@@ -83,6 +88,7 @@ pub struct App {
     /// The next press of the button moves the picked folder to the Trash.
     armed: bool = false
     bulk: Bulk = Bulk {}
+    cleanup: WindowsCleanup = WindowsCleanup {}
     busy: bool = false
     note: str = ""
     /// The large number, on its way to the true one.
@@ -107,6 +113,7 @@ fn App.map_rect(a: App) -> ui.Rect {
 }
 
 pub fn App.resize(mut a: App, w: f32, h: f32) {
+    if a.cleanup.stage == .Running { return }
     if a.w == w && a.h == h { return }
     a.w = w
     a.h = h
@@ -180,6 +187,16 @@ pub fn App.grew(mut a: App, reading: bool) {
 
 pub fn App.take(mut a: App, move done: Done) {
     match move done {
+        .WindowsCleaned { disk, problems } => {
+            a.disk = move disk
+            a.cleanup.problems = move problems
+            a.cleanup.stage = .Finished
+            a.busy = false
+            a.picked = .None
+            while a.focus != 0 && a.disk.bytes(a.focus) == 0 { a.focus = a.disk.parent(a.focus) }
+            a.refilter()
+            a.lay_out(true)
+        }
         .Volumes(mounts) => {
             a.navigating = false
             if mounts.is_empty() { a.nav_note = "Could not read mounted volumes." }
@@ -329,6 +346,7 @@ fn App.filter_changed(mut a: App) {
 }
 
 pub fn App.act(mut a: App, msg: Msg) {
+    if a.cleanup.stage != .Closed { a.cleanup_action(msg); return }
     if a.bulk.pending > 0 { return }
     if a.bulk.review {
         match msg {
@@ -356,6 +374,8 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
     }
     match msg {
+        .WindowsCleanup => a.open_cleanup()
+        .SelectCache(_) | .Recycle | .DeletePermanently | .ConfirmDelete => {}
         .ToggleFolder(node) => a.toggle_folder(node)
         .ToggleItem(node) => a.toggle_item(node)
         .ClearBulk => { a.bulk = Bulk {} }
@@ -662,6 +682,7 @@ fn App.advance_bars(mut a: App, dt: f32) -> bool {
 
 /// Moves everything on by `dt` seconds. False when nothing moves any more.
 pub fn App.advance(mut a: App, dt: f32) -> bool {
+    if a.cleanup.stage != .Closed { return false }
     let moving = a.step_flow(dt) || a.reading
     if a.advance_bars(dt) { moving = true }
     if a.reading {

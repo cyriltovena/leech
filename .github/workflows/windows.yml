@@ -9,6 +9,7 @@ on:
       - packaging/Leech.ico
       - tools/windows-frames.ps1
       - packaging/folder_windows.c
+      - packaging/cleanup_windows.c
       - tools/windows-benchmark.ps1
       - packaging/material_windows.c
       - tools/blood-ui-windows-materials.patch

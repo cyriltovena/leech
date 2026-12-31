@@ -137,6 +137,15 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: 
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
             .Scan => {}
+            .WindowsCleanup { disk, nodes, action } => {
+                let problems: Vec<str> = []
+                for node in nodes {
+                    let problem = disk.clean_windows_cache(node, action)
+                    if problem == "" { disk.remove(node) }
+                    problems.push(move problem)
+                }
+                let _ = results.try_send(.WindowsCleaned { disk: move disk, problems: move problems })
+            }
             .ListVolumes => { let _ = results.try_send(.Volumes(linux_mounts())) }
             .Browse { path } => {
                 let result = choose_linux_folder(path, closing)
@@ -285,6 +294,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<
 /// One scan and the time until the next one. True when the user asks for another.
 fn session(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { std.sys.Env, std.sys.Fs, ui.WindowHost, transfusion.Native, Skin, std.tasks.Tasks, std.os.Libc, Folder } {
     let scan = Scan.new()
+    scan.win_review = std.os.target_os() == 2
     scan.linux_environment()
     defer (move scan).close()
     let root = app.disk.root.clone()
@@ -345,13 +355,13 @@ fn turn(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.
             scene.invalidate()
         }
         let again = false
-        for j in std.mem.replace(mut app.jobs, []) {
+        for j in move std.mem.replace(mut app.jobs, []) {
             if j is .Scan { again = true }
             else if std.os.target_os() == 2 && j is .Browse { path } {
                 // The native dialog belongs to this window. Validate the result on the worker.
                 app.pick_windows(sh.core.host_handle(), path, jobs)
                 scene.invalidate()
-            } else { let _ = jobs.try_send(j.clone()) }
+            } else { let _ = jobs.try_send(move j) }
         }
         if again { return .Rescan }
         // Merges for at most a third of a frame, so the map stays smooth while the disk pours in.

@@ -34,7 +34,7 @@ priv const MANAGED_DATA: u8 = 5
 /// One folder worth inspecting. Some require the owning tool for cleanup.
 @derive(Copy) pub struct Item {
     identity: EntryId = EntryId {}
-    /// Evidence from a completed scan only. Windows cleanup remains disabled.
+    /// Evidence from a completed scan. Cleanup requires a fresh subtree check.
     windows_eligible: bool = false
     node: u32
     kind: Kind
