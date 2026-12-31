@@ -287,6 +287,135 @@ test "a file that shares its blocks counts once" {
     assert d.bytes(0) == 1005
 }
 
+test "ExtentSet counts overlapping, adjacent and per-device ranges once" (seed: u64, mut random: std.Tape) {
+    let set = ExtentSet.new()
+    let rev = ExtentSet.new()
+    let cov0 = Vec.filled<u8>(64, 0)
+    let cov1 = Vec.filled<u8>(64, 0)
+    let ops: Vec<(u64, u64, u64)> = []
+    let expected_total: u64 = 0
+    for _ in 0..(1 + random.pick(40)) {
+        let dev = random.pick(2)
+        let a = random.pick(60)
+        let len = random.pick(12)
+        let b = std.num.min(a + len, 64)
+        let start = a * 4096
+        let end = b * 4096
+        ops.push((dev, start, end))
+        let want: u64 = 0
+        for block in a..b {
+            if dev == 0 {
+                if cov0[block] == 0 { cov0[block] = 1; want += 4096 }
+            } else {
+                if cov1[block] == 0 { cov1[block] = 1; want += 4096 }
+            }
+        }
+        let got = set.add(dev, start, end)
+        assert got == want
+        expected_total += want
+    }
+    // Reversing insertion order must produce the exact same total union size.
+    let rev_total: u64 = 0
+    let n = ops.len()
+    for k in 0..n {
+        let op = ops[n - 1 - k]
+        rev_total += rev.add(op.0, op.1, op.2)
+    }
+    assert rev_total == expected_total
+}
+
+@tag("macos")
+test "modified APFS clones count shared blocks once and unblock lone survivors" {
+    if std.os.target_os() != 1 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leechclones")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let mib: u64 = 1024 * 1024
+        let base_size = 4 * mib
+        let patch_a = 256 * 1024u64
+        let patch_b = 512 * 1024u64
+        std.sys.Fs.make_dir_all("$root/cache")?
+        std.sys.Fs.make_dir_all("$root/vms")?
+        std.sys.Fs.write("$root/cache/base.img", Vec.filled<u8>(base_size, 1))?
+        assert run_tool("/bin/cp", ["-c", "$root/cache/base.img", "$root/vms/pure.img"]) == ""
+        assert run_tool("/bin/cp", ["-c", "$root/cache/base.img", "$root/vms/vm1.img"]) == ""
+        assert run_tool("/bin/cp", ["-c", "$root/cache/base.img", "$root/vms/vm2.img"]) == ""
+        assert run_tool("/bin/cp", ["-c", "$root/vms/vm1.img", "$root/vms/vm1_child.img"]) == ""
+        // Overwrite disjoint slices in each modified clone so they diverge from the base image.
+        let p1 = Vec.filled<u8>(patch_a, 2)
+        let p2 = Vec.filled<u8>(patch_b, 3)
+        let p3 = Vec.filled<u8>(patch_a, 4)
+        {
+            let f1 = std.os.open("$root/vms/vm1.img", 2, 0)?
+            defer std.os.close_quiet(move f1)
+            let _ = f1.pwrite(p1.view_of(), 0)?
+        }
+        {
+            let f2 = std.os.open("$root/vms/vm2.img", 2, 0)?
+            defer std.os.close_quiet(move f2)
+            let _ = f2.pwrite(p2.view_of(), mib)?
+        }
+        {
+            let f3 = std.os.open("$root/vms/vm1_child.img", 2, 0)?
+            defer std.os.close_quiet(move f3)
+            let _ = f3.pwrite(p3.view_of(), 2 * mib)?
+        }
+        // True physical size: 4 MiB base + 256 KiB (vm1) + 512 KiB (vm2) + 256 KiB (vm1_child) = 5 MiB.
+        let d = read_disk(root)
+        assert d.denied == 0 && d.files == 5
+        assert d.bytes(0) == 5 * mib
+        assert d.nodes[0].protected
+
+        // Two distinct pure-clone groups sharing base blocks (like base/pure + clean/run),
+        // with zero CLONE_REFCNT == 1 files present: still counts shared blocks once.
+        assert run_tool("/bin/cp", ["-c", "$root/vms/vm1.img", "$root/vms/vm1_pure.img"]) == ""
+        std.sys.Fs.remove("$root/vms/vm2.img")?
+        std.sys.Fs.remove("$root/vms/vm1_child.img")?
+        let two_pure_groups = read_disk(root)
+        assert two_pure_groups.denied == 0 && two_pure_groups.files == 4
+        assert two_pure_groups.bytes(0) == base_size + patch_a
+        std.sys.Fs.remove("$root/vms/vm1_pure.img")?
+
+        // Recreate vm2 and vm1_child, then delete the pure-clone pair (base + pure) so ONLY partial clones remain.
+        assert run_tool("/bin/cp", ["-c", "$root/cache/base.img", "$root/vms/vm2.img"]) == ""
+        assert run_tool("/bin/cp", ["-c", "$root/vms/vm1.img", "$root/vms/vm1_child.img"]) == ""
+        {
+            let f2 = std.os.open("$root/vms/vm2.img", 2, 0)?
+            defer std.os.close_quiet(move f2)
+            let _ = f2.pwrite(p2.view_of(), mib)?
+        }
+        {
+            let f3 = std.os.open("$root/vms/vm1_child.img", 2, 0)?
+            defer std.os.close_quiet(move f3)
+            let _ = f3.pwrite(p3.view_of(), 2 * mib)?
+        }
+        std.sys.Fs.remove("$root/cache/base.img")?
+        std.sys.Fs.remove("$root/vms/pure.img")?
+        // Remaining 3 partial clones still share ~3 MiB + 1 MiB unique writes (+ base slices kept alive in vm2).
+        // True physical size is 4 MiB + 256 KiB + 512 KiB + 256 KiB - 0 = 5 MiB (every block of base is still held by at least one of vm1/vm2/vm1_child).
+        let partial_only = read_disk(root)
+        assert partial_only.denied == 0 && partial_only.files == 3
+        assert partial_only.bytes(0) == 5 * mib
+        assert partial_only.nodes[0].protected
+
+        // Delete vm1 and vm1_child so only vm2 survives: EF_MAY_SHARE_BLOCKS stays sticky on APFS,
+        // but ATTR_CMNEXT_PRIVATESIZE == alloc, so vm2 counts its full 4 MiB and is no longer protected.
+        std.sys.Fs.remove("$root/vms/vm1.img")?
+        std.sys.Fs.remove("$root/vms/vm1_child.img")?
+        let lone = read_disk(root)
+        assert lone.denied == 0 && lone.files == 1
+        assert lone.bytes(0) == base_size
+        assert !lone.nodes[0].protected
+        let vm2_node = NONE
+        for i in 1..lone.nodes.len() {
+            let n = i.to_u32()
+            if lone.below(n) == "/vms/vm2.img" { vm2_node = n }
+        }
+        assert vm2_node != NONE && lone.file_ids.get_view(vm2_node).is_some()
+    }
+}
+
 priv const FILE: u64 = 2_000_000
 
 /// A file that is large enough for a node of its own.
