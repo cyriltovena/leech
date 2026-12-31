@@ -4,6 +4,7 @@ namespace leech
 pub const PANEL_W: f32 = 340.0
 pub const TOP_H: f32 = 100.0
 pub const FOOT_H: f32 = 40.0
+const CHANGES_H: f32 = 58.0
 pub const PAD: f32 = 16.0
 
 pub const AGES: [u64; 5] = [0, 30, 90, 180, 365]
@@ -48,6 +49,8 @@ pub struct App {
     volumes: Option<Vec<Mount>> = .None
     nav_note: str = ""
     disk: Disk
+    baseline: Option<RootSizes> = .None
+    changes: Option<ScanChanges> = .None
     review: bool = false
     flow: Flow = Flow {}
     liquid: bool = false
@@ -98,7 +101,8 @@ pub struct App {
 }
 
 pub fn App.map_size(a: App) -> (f32, f32) {
-    (std.num.max(a.w - PANEL_W - PAD, 100.0), std.num.max(a.h - TOP_H - FOOT_H, 100.0))
+    let extra = if a.changes.is_some() { CHANGES_H } else { 0.0 }
+    (std.num.max(a.w - PANEL_W - PAD, 100.0), std.num.max(a.h - TOP_H - FOOT_H - extra, 100.0))
 }
 
 fn App.map_rect(a: App) -> ui.Rect {
@@ -174,6 +178,7 @@ pub fn App.grew(mut a: App, reading: bool) {
     a.busy = false
     a.stale = 0.0
     a.disk.finish()
+    a.record_sizes()
     if a.focus != 0 || a.filters.active() { a.refilter() } else { a.collect_results() }
     a.lay_out(true)
 }
@@ -604,6 +609,8 @@ fn App.navigate(mut a: App, msg: Msg) {
 }
 
 fn App.start_scan(mut a: App, root: str, now: u32) {
+    if root != a.disk.root { a.baseline = .None }
+    a.changes = .None
     a.busy = true
     a.reading = true
     a.flow = Flow { enabled: a.flow.enabled, open: a.flow.open, detail: a.flow.detail, turn: a.flow.turn }

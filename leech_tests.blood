@@ -586,6 +586,112 @@ priv fn complete_rescan(mut a: App) {
     }
 }
 
+test "rescan compares folder paths across new IDs and counts small files once" {
+    let a = App { place: "/x", disk: Disk.new("/x", 0) }
+    a.resize(900.0, 640.0)
+    let b = one(0, NONE, 10)
+    b.add_kid(1, "build", true, 0, 0)
+    b.add_kid(2, "old", true, 0, 0)
+    b.listed[0].kids_end = 2
+    a.disk.merge(move b)
+    a.disk.merge(one(1, NONE, 100))
+    a.disk.merge(one(2, NONE, 80))
+    a.grew(false)
+    assert a.changes.is_none()
+    complete_rescan(mut a)
+    let next = one(0, NONE, 15)
+    next.add_kid(1, "renamed", true, 0, 0)
+    next.add_kid(2, "build", true, 0, 0)
+    next.listed[0].kids_end = 2
+    a.disk.merge(move next)
+    a.disk.merge(one(1, NONE, 80))
+    a.disk.merge(one(2, 3, 100))
+    a.grew(true)
+    assert a.changes.is_none()
+    a.disk.merge(one(3, NONE, 30))
+    a.grew(false)
+    let .Some(summary) = a.changes else { assert false; return }
+    assert summary.net == "+35 B" && summary.gains.len() == 3
+    assert summary.gains[0].name == "renamed" && summary.gains[0].bytes == 80
+    assert summary.gains[1].name == "build" && summary.gains[1].bytes == 30
+    assert summary.gains[2].name == "" && summary.gains[2].bytes == 5
+    assert a.found() == 0 && a.results.is_empty()
+    complete_rescan(mut a)
+    a.disk.merge(one(0, NONE, 15))
+    a.grew(false)
+    assert a.changes is .Some(loss) && loss.net == "−210 B" && loss.gains.is_empty()
+}
+
+test "rescan ranks only the three largest gains and breaks ties by path" {
+    let a = App { place: "/x", disk: Disk.new("/x", 0) }
+    a.disk.merge(one(0, NONE, 36))
+    a.grew(false)
+    complete_rescan(mut a)
+    let b = one(0, NONE, 0)
+    for name in ["z", "b", "a", "c"] { b.add_kid(b.kids.len().to_u32() + 1, name, true, 9, 0) }
+    b.listed[0].kids_end = 4
+    a.disk.merge(move b)
+    a.grew(false)
+    let .Some(summary) = a.changes else { assert false; return }
+    assert summary.net == "0 B" && summary.gains.len() == 3
+    assert summary.gains[0].name == "a" && summary.gains[1].name == "b" && summary.gains[2].name == "c"
+}
+
+test "root files stay in the same group when crossing the individual file threshold" {
+    let a = App { place: "/x", disk: Disk.new("/x", 0) }
+    a.disk.merge(one(0, NONE, BIG_FILE - 1))
+    a.grew(false)
+    complete_rescan(mut a)
+    let b = one(0, NONE, 0)
+    b.add_kid(1, "clip.mp4", false, BIG_FILE, 0)
+    b.listed[0].kids_end = 1
+    a.disk.merge(move b)
+    a.grew(false)
+    let .Some(summary) = a.changes else { assert false; return }
+    assert summary.net == "+1 B" && summary.gains.len() == 1
+    assert summary.gains[0].name == "" && summary.gains[0].bytes == 1
+}
+
+test "skips and read errors prevent both false losses and false recovery gains" {
+    let a = App { place: "/x", disk: Disk.new("/x", 0) }
+    a.disk.merge(one(0, NONE, 100))
+    a.grew(false)
+    for denied in [true, false] {
+        complete_rescan(mut a)
+        a.disk.merge(one(0, 1, 0))
+        let b = one(1, NONE, 10)
+        b.listed[0].denied = denied
+        b.listed[0].skipped = !denied
+        a.disk.merge(move b)
+        a.grew(false)
+        assert a.changes.is_none() && a.baseline.is_none()
+        complete_rescan(mut a)
+        a.disk.merge(one(0, NONE, 100))
+        a.grew(false)
+        assert a.changes.is_none()
+    }
+}
+
+test "cancelled navigation preserves the comparison and a new root discards it" {
+    let a = App { place: "/x", disk: Disk.new("/x", 0) }
+    a.disk.merge(one(0, NONE, 5))
+    a.grew(false)
+    complete_rescan(mut a)
+    a.disk.merge(one(0, NONE, 99))
+    a.grew(true)
+    a.start_scan("/x", 1)
+    a.disk.merge(one(0, NONE, 9))
+    a.grew(false)
+    a.take(.Navigated(.Cancelled))
+    a.take(.Navigated(.Unavailable("offline")))
+    assert a.changes is .Some(delta) && delta.net == "+4 B"
+    a.take(.Navigated(.Ready { path: "/y", space: Space {}, whole: false, now: 2 }))
+    assert a.baseline.is_none() && a.changes.is_none()
+    a.disk.merge(one(0, NONE, 30))
+    a.grew(false)
+    assert a.changes.is_none()
+}
+
 priv fn project_folders() -> App {
     let d = Disk.new("/x", 400 * 86400)
     d.merge(one(0, 1, 200_000_000))

@@ -295,6 +295,9 @@ try {
     [IO.File]::WriteAllBytes("$small/clip.mp4", [byte[]]::new(2000000))
     Invoke-LeechButton 'Rescan'
     $null = Wait-LeechElement '2 MB in Données test'
+    $null = Wait-LeechElement 'Root since last scan'
+    $null = Wait-LeechElement 'Files in root'
+    $null = Wait-LeechElement '+2 MB'
     Invoke-LeechButton '3D'
     $null = Wait-LeechElement 'Pause'
     Invoke-LeechButton 'Inspect selected file'

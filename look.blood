@@ -83,6 +83,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     _ => .Pass
                 }
             }
+            if a.changes is .Some(changes) { scan_changes(changes, mut v, mw) }
             foot(a, mut v, mw)
         }
         panel(a, mut v)
@@ -330,6 +331,27 @@ priv fn chain_name(d: Disk, c: Cell) -> str {
     let at = c.node
     while at != c.top { at = d.parent(at); out = "${d.name(at)}/$out" }
     out
+}
+
+priv fn scan_changes(changes: ScanChanges, mut v: ui.View<Msg>, w: f32) {
+    let label = font(mut v, 12.0, ui.FACE_MEDIUM, 0.78)
+    let value = font(mut v, 16.0, ui.FACE_SEMIBOLD, 1.0)
+    v.row("changes", ui.Box { w: .Fixed(w), h: .Fixed(CHANGES_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(ink(SOLID, 1.0)), radius: 8.0 }) }) { mut v =>
+        v.col("net", ui.Box { w: .Fixed(136.0), gap: 2.0 }) { mut v =>
+            v.text("label", "Root since last scan", label)
+            v.text("amount", changes.net, value)
+        }
+        if changes.gains.is_empty() { v.text("none", "No growth to show", label); return }
+        let each = (w - 164.0) / changes.gains.len().to_f32() - 12.0
+        for i in 0..changes.gains.len() {
+            let gain = changes.gains[i]
+            let name = if gain.name == "" { "Files in root" } else { "${gain.name}/" }
+            v.col("gain$i", ui.Box { w: .Fixed(each), gap: 2.0 }) { mut v =>
+                v.text("folder", fit(mut v, name, each, ui.Font.sized(12.0, ui.FACE_MEDIUM), .Middle), label)
+                v.text("amount", "+${size_text(gain.bytes)}", value)
+            }
+        }
+    }
 }
 
 priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
