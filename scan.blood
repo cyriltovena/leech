@@ -32,7 +32,7 @@ priv const OPTIONS: u64 = 0x21
 
 /// Lists a folder with sizes and times, hundreds of entries per call.
 pub shareable extern service Folder {
-    @target(os: "windows") priv fn clean_cache(@ptr path: [u16], device: u64, low: u64, high: u64, permanent: i32) -> i32 = "leech_clean_cache"
+    @target(os: "windows") priv fn clean_cache(@ptr path: [u16], permanent: i32) -> i32 = "leech_clean_cache"
     @target(os: "windows") priv fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
     @target(os: "windows") priv fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
     @target(os: "windows") priv fn file_time(handle: u64, mut created: u64, access: u64, write: u64) -> i32 = "GetFileTime"

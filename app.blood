@@ -16,16 +16,16 @@ priv const REFRESH: f32 = 0.16
 
 @derive(Copy) pub enum TrashTarget { Cache, File, Folder { bytes: u64, files: u32 } }
 pub enum Job { Scan, Check { node: u32, path: str, online: bool }, Trash { node: u32, path: str, identity: EntryId, target: TrashTarget }, Reveal { path: str }, OpenFolder { path: str }, Browse { path: str }, ListVolumes, Navigate { path: str, mount: Option<u64> },
-    WindowsCleanup { disk: Disk, nodes: Vec<u32>, action: CleanupAction }
+    WindowsCleanup { path: str, action: CleanupAction }
 }
 pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, problem: str }, Volumes(Vec<Mount>), Navigated(Navigation),
-    WindowsCleaned { disk: Disk, problems: Vec<str> }
+    WindowsCleaned { problem: str }
 }
 
 @derive(Copy, Eq) pub enum Gesture { Select, Extend, Open, Menu }
 
 @derive(Eq) pub enum Msg {
-    WindowsCleanup, SelectCache(u32), Recycle, DeletePermanently, ConfirmDelete,
+    WindowsCleanup, SelectCache(u32), SelectAllCaches, CleanupDrag(ui.DragEvent), ShowScrollbar, Recycle, DeletePermanently, ConfirmDelete,
     ToggleFolder(u32), ToggleItem(u32), ClearBulk, ReviewBulk, MoveBulk, FileLocation, ReviewList, ThreeD(bool), Replay, Pause, Detail, Large, Trace(u32), Release { x: f32, y: f32 },
     Trees(bool), CheckTree(bool), Search(str), Size(u64), StirCategory { kind: Kind, x: f32 }, Category(Kind), ResetFilters, Layout(bool), Sort, Page(bool), Locate,
     Hover { x: f32, y: f32 }, Leave, Press { x: f32, y: f32, gesture: Gesture }, Go(u32), Up, Age(u64), Pick(u32), Drain, Reveal, OpenFolder, CopyPath, Rescan,
@@ -113,7 +113,6 @@ fn App.map_rect(a: App) -> ui.Rect {
 }
 
 pub fn App.resize(mut a: App, w: f32, h: f32) {
-    if a.cleanup.stage == .Running { return }
     if a.w == w && a.h == h { return }
     a.w = w
     a.h = h
@@ -187,9 +186,12 @@ pub fn App.grew(mut a: App, reading: bool) {
 
 pub fn App.take(mut a: App, move done: Done) {
     match move done {
-        .WindowsCleaned { disk, problems } => {
-            a.disk = move disk
-            a.cleanup.problems = move problems
+        .WindowsCleaned { problem } => {
+            // The desktop worker processes the confirmed paths in selection order.
+            let index = a.cleanup.problems.len()
+            if problem == "" { a.disk.remove(a.cleanup.selected[index]) }
+            a.cleanup.problems.push(move problem)
+            if a.cleanup.problems.len() < a.cleanup.selected.len() { return }
             a.cleanup.stage = .Finished
             a.busy = false
             a.picked = .None
@@ -375,7 +377,7 @@ pub fn App.act(mut a: App, msg: Msg) {
     }
     match msg {
         .WindowsCleanup => a.open_cleanup()
-        .SelectCache(_) | .Recycle | .DeletePermanently | .ConfirmDelete => {}
+        .SelectCache(_) | .SelectAllCaches | .CleanupDrag(_) | .ShowScrollbar | .Recycle | .DeletePermanently | .ConfirmDelete => {}
         .ToggleFolder(node) => a.toggle_folder(node)
         .ToggleItem(node) => a.toggle_item(node)
         .ClearBulk => { a.bulk = Bulk {} }

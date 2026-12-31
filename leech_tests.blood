@@ -1655,7 +1655,73 @@ test "Windows Cleanup opens from the active tab and requires an explicit choice"
     a.act(.ConfirmDelete)
     a.act(.ConfirmDelete)
     assert a.busy && a.cleanup.stage == .Running && a.jobs.len() == 1
-    assert a.jobs[0] is .WindowsCleanup { action: .Permanent, nodes, .. } && nodes == [6u32]
+    assert a.jobs[0] is .WindowsCleanup { action: .Permanent, path } && path == a.disk.path(6)
+}
+
+test "Windows Cleanup selects only eligible matches and clears the selection" {
+    if std.os.target_os() != 2 { return }
+    let a = project_folders()
+    for it in mut a.disk.items { it.windows_eligible = true }
+    a.disk.items[0].configured = true
+    a.disk.items[1].windows_eligible = false
+    a.act(.Size(1))
+    a.act(.WindowsCleanup)
+    assert a.cleanup.candidates == [4u32, 3u32]
+    let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert !a.cleanup_scroll(mut scene, 0.016) && a.cleanup.scroll.thumb == 0.0
+    let id = ui.key("cleanupModal").child("dialog").child("header").child("selectAll")
+    let button = scene.rect_of(id) ?? ui.Rect.zero()
+    a.act(.SelectCache(3))
+    for click in 0..2u64 {
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+        scene.input_with(mut a, .Down { x: button.x + 12.0, y: button.y + 12.0 }, draw, test_action)
+        scene.input_with(mut a, .Up { x: button.x + 12.0, y: button.y + 12.0 }, draw, test_action)
+        if click == 0 { assert a.cleanup.selected == [4u32, 3u32] }
+        else { assert a.cleanup.selected.is_empty() }
+    }
+    a.act(.SelectAllCaches)
+    a.act(.SelectCache(3))
+    a.act(.DeletePermanently)
+    a.act(.SelectAllCaches)
+    assert a.cleanup.stage == .Confirm && a.cleanup.selected == [4u32] && a.jobs.is_empty()
+}
+
+test "Windows Cleanup scrollbar follows wheel and drag, then fades when idle" {
+    if std.os.target_os() != 2 { return }
+    let a = App { disk: Disk.new("D:/sample", 0), place: "sample" }
+    let root = one(0, NONE, 0)
+    for i in 1..21u32 { root.add_kid(i, "cache$i", true, 100, 0) }
+    root.listed[0].kids_end = 20
+    a.disk.merge(move root)
+    a.resize(900.0, 640.0)
+    a.cleanup.stage = .Choose
+    for i in 1..21u32 { a.cleanup.candidates.push(i) }
+    let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let paths = ui.key("cleanupModal").child("dialog").child("paths")
+    let list = paths.child("candidates")
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert a.cleanup_scroll(mut scene, 0.016) && a.cleanup.scroll.thumb > 0.0
+    scene.invalidate()
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    for _ in 0..25u64 { let _ = a.cleanup_scroll(mut scene, 0.05) }
+    assert a.cleanup.scroll.remaining == 0.0
+    scene.input_with(mut a, .Wheel { x: 450.0, y: 320.0, dy: 80.0 }, draw, test_action)
+    assert a.cleanup_scroll(mut scene, 0.016) && a.cleanup.scroll.top > 0.0 && a.cleanup.scroll.remaining == 1.0
+    scene.invalidate()
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let track = scene.rect_of(paths.child("scrollbar")) ?? ui.Rect.zero()
+    let x = track.x + 8.0
+    let y = track.y + a.cleanup.scroll.top + 8.0
+    scene.input_with(mut a, .Down { x, y }, draw, test_action)
+    scene.input_with(mut a, .Move { x, y: y + 90.0 }, draw, test_action)
+    assert a.cleanup_scroll(mut scene, 0.016) && scene.scroll_of(list) > 80.0
+    scene.input_with(mut a, .Up { x, y: y + 90.0 }, draw, test_action)
+    assert a.cleanup.scroll.grab.is_none() && a.cleanup.selected.is_empty()
+    a.act(.SelectAllCaches)
+    assert a.cleanup.selected.len() == 20 && a.jobs.is_empty()
 }
 
 test "Windows Cleanup reports mixed results and removes only successful folders" {
@@ -1672,12 +1738,14 @@ test "Windows Cleanup reports mixed results and removes only successful folders"
     a.act(.Recycle)
     a.act(.Up)
     a.act(.Home)
-    assert a.busy && a.jobs.len() == 1
-    let .WindowsCleanup { disk, nodes, action: .Recycle } = a.jobs.pop()? else { assert false; return }
-    assert nodes == [6u32, 5u32]
-    disk.remove(6)
-    a.take(.WindowsCleaned { disk: move disk, problems: ["", "Changed"] })
-    assert !a.busy && a.cleanup.stage == .Finished && a.cleanup.problems[1] == "Changed"
+    assert a.busy && a.jobs.len() == 2
+    assert a.jobs[0] is .WindowsCleanup { action: .Recycle, path } && path == a.disk.path(6)
+    assert a.jobs[1] is .WindowsCleanup { action: .Recycle, path } && path == a.disk.path(5)
+    a.jobs.clear()
+    a.take(.WindowsCleaned { problem: "" })
+    assert a.busy && a.cleanup.stage == .Running && a.cleanup.problems.len() == 1
+    a.take(.WindowsCleaned { problem: "In use" })
+    assert !a.busy && a.cleanup.stage == .Finished && a.cleanup.problems[1] == "In use"
     assert a.disk.bytes(6) == 0 && a.disk.bytes(5) > 0 && a.results.len() == 4
     a.act(.Up)
     assert a.cleanup.stage == .Closed && a.jobs.is_empty()

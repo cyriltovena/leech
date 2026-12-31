@@ -9,6 +9,7 @@ struct WindowsCleanup {
     selected: Vec<u32> = []
     action: CleanupAction = .Recycle
     problems: Vec<str> = []
+    scroll: CleanupScroll = CleanupScroll {}
 }
 
 /// A picked folder scopes the dialog to that folder. Never silently substitute
@@ -34,9 +35,15 @@ fn App.cleanup_action(mut a: App, msg: Msg) {
     if stage == .Running { return }
     match msg {
         .Up => {
-            if stage == .Confirm { a.cleanup.stage = .Choose }
+            if stage == .Confirm { a.cleanup.stage = .Choose; a.cleanup.scroll = CleanupScroll {} }
             else { a.cleanup = WindowsCleanup {} }
         }
+        .SelectAllCaches if stage == .Choose => {
+            if a.cleanup.selected.len() == a.cleanup.candidates.len() { a.cleanup.selected.clear() }
+            else { a.cleanup.selected = a.cleanup.candidates.clone() }
+        }
+        .ShowScrollbar => a.cleanup.scroll.remaining = 1.0
+        .CleanupDrag(e) => a.cleanup.scroll.drag(e)
         .SelectCache(node) if stage == .Choose && a.cleanup.candidates.contains(node) => {
             for i in 0..a.cleanup.selected.len() {
                 if a.cleanup.selected[i] == node {
@@ -46,31 +53,104 @@ fn App.cleanup_action(mut a: App, msg: Msg) {
             }
             a.cleanup.selected.push(node)
         }
-        .DeletePermanently if stage == .Choose && !a.cleanup.selected.is_empty() => a.cleanup.stage = .Confirm
+        .DeletePermanently if stage == .Choose && !a.cleanup.selected.is_empty() => {
+            a.cleanup.stage = .Confirm
+            a.cleanup.scroll = CleanupScroll {}
+        }
         .Recycle if stage == .Choose => a.submit_cleanup(.Recycle)
         .ConfirmDelete if stage == .Confirm => a.submit_cleanup(.Permanent)
         _ => {}
     }
 }
 
-/// Lend the worker the original scan for revalidation without copying a whole volume.
+/// Submit only the confirmed paths. The desktop worker does not scan them again.
 priv fn App.submit_cleanup(mut a: App, action: CleanupAction) {
     if a.cleanup.selected.is_empty() || a.busy || a.reading || a.navigating { return }
     a.busy = true
     a.cleanup.stage = .Running
+    a.cleanup.scroll = CleanupScroll {}
     a.cleanup.action = action
-    let disk = std.mem.replace(mut a.disk, Disk.new("", 0))
-    a.jobs.push(.WindowsCleanup { disk: move disk, nodes: a.cleanup.selected.clone(), action })
+    for node in a.cleanup.selected {
+        a.jobs.push(.WindowsCleanup { path: a.disk.path(node), action })
+    }
 }
 
-fn Disk.clean_windows_cache(d: Disk, node: u32, action: CleanupAction) -> str needs { std.os.Libc, Folder } {
-    if std.os.target_os() != 2 || !d.revalidate_windows_cache(node) { return "Changed or protected. Rescan before cleanup." }
-    let .Some(ix) = d.item_at(node) else { return "No longer a cleanup candidate." }
-    let id = d.items[ix].identity
-    let path = win_wide(d.path(node))
-    if Folder.clean_cache(path.view_of(), id.device, id.ino, id.ino_hi, if action == .Permanent { 1 } else { 0 }) == 1 { return "" }
+fn clean_windows_cache(path: str, action: CleanupAction) -> str needs { Folder } {
+    if std.os.target_os() != 2 { return "Windows cleanup unavailable." }
+    if Folder.clean_cache(win_wide(path).view_of(), if action == .Permanent { 1 } else { 0 }) == 1 { return "" }
     if action == .Recycle { "Could not recycle. Check the drive’s Recycle Bin settings." }
     else { "Could not finish deleting. Rescan to check the folder." }
+}
+
+priv fn WindowsCleanup.list_key(review: WindowsCleanup) -> str {
+    if review.stage == .Choose { "candidates" } else if review.stage == .Confirm { "selection" } else { "results" }
+}
+
+@derive(Copy) struct CleanupScroll {
+    top: f32 = 0.0
+    thumb: f32 = 0.0
+    remaining: f32 = 0.0
+    grab: Option<f32> = .None
+    target: Option<f32> = .None
+}
+
+priv fn CleanupScroll.drag(mut bar: CleanupScroll, e: ui.DragEvent) {
+    if e.kind == .Cancel { bar.grab = .None; bar.target = .None; return }
+    let y = e.y - e.rect.y
+    if e.kind == .Start {
+        let offset = y - bar.top
+        bar.grab = .Some(if offset >= 0.0 && offset <= bar.thumb { offset } else { bar.thumb * 0.5 })
+    }
+    let .Some(grab) = bar.grab else { return }
+    let travel = e.rect.h - bar.thumb
+    if travel > 0.0 { bar.target = .Some(std.num.clamp((y - grab) / travel, 0.0, 1.0)) }
+    if e.kind == .End { bar.grab = .None }
+    bar.remaining = 1.0
+}
+
+/// Use the actual laid-out rows, including wrapped paths and per-folder results.
+/// Wheel and thumb scrolling share the scene's offset and clipping.
+fn App.cleanup_scroll(mut a: App, mut scene: ui.Scene<Msg>, dt: f32) -> bool {
+    let count = if a.cleanup.stage == .Choose { a.cleanup.candidates.len() } else { a.cleanup.selected.len() }
+    if count == 0 || a.cleanup.stage == .Running { return false }
+    let id = ui.key("cleanupModal").child("dialog").child("paths").child(a.cleanup.list_key())
+    let .Some(list) = scene.rect_of(id) else { return false }
+    let .Some(first) = scene.rect_of(id.index(0)) else { return false }
+    let .Some(last) = scene.rect_of(id.index(count - 1)) else { return false }
+    let content = last.y + last.h - first.y
+    if content <= list.h || list.h <= 0.0 {
+        if a.cleanup.scroll.thumb == 0.0 { return false }
+        a.cleanup.scroll = CleanupScroll {}
+        return true
+    }
+    let most = content - list.h
+    if std.mem.replace(mut a.cleanup.scroll.target, .None) is .Some(fraction) {
+        let dy = fraction * most - scene.scroll_of(id)
+        scene.input_with(mut a, .Wheel { x: list.x + 1.0, y: list.y + 1.0, dy }, draw) { mut app, move msg, move cmds => app.act(msg); move cmds }
+    }
+    let thumb = std.num.max(28.0, list.h * list.h / content)
+    let top = (list.h - thumb) * std.num.clamp(scene.scroll_of(id) / most, 0.0, 1.0)
+    if a.cleanup.scroll.thumb != thumb || a.cleanup.scroll.top != top {
+        a.cleanup.scroll.thumb = thumb
+        a.cleanup.scroll.top = top
+        a.cleanup.scroll.remaining = 1.0
+        return true
+    }
+    if a.cleanup.scroll.grab.is_some() || a.cleanup.scroll.remaining <= 0.0 { return false }
+    a.cleanup.scroll.remaining = std.num.max(0.0, a.cleanup.scroll.remaining - dt)
+    a.cleanup.scroll.remaining < 0.3
+}
+
+priv fn CleanupScroll.draw(bar: CleanupScroll, mut v: ui.View<Msg>) {
+    if bar.thumb == 0.0 { return }
+    let alpha = std.num.min(1.0, bar.remaining / 0.3)
+    v.col("scrollbar", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
+        v.on_drag() { e => .Some(.CleanupDrag(e)) }
+        v.spacer("before", .Fill, .Fixed(bar.top))
+        let style = v.style(ui.Style { radius: 3.0, bg: .Some(ink(BONE, alpha * 0.6)) })
+        v.rect("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(bar.thumb), style })
+    }
+    v.on_input() { move e => if e.kind is .Move { .Send(.ShowScrollbar) } else { .Pass } }
 }
 
 priv fn cleanup_dialog(a: App, mut v: ui.View<Msg>) {
@@ -88,23 +168,32 @@ priv fn cleanup_dialog(a: App, mut v: ui.View<Msg>) {
         v.col("dialog", ui.Box { w: .Fixed(668.0), h: .Fixed(h), gap: 14.0, pad: ui.Insets.xy(24.0, 24.0), style: border }) { mut v =>
             let heading = if finished { "Cleanup results" } else if confirm { "Permanently delete these folders?" }
                 else if review.stage == .Running { "Cleaning up…" } else { "Review cleanup" }
-            v.text("heading", heading, font(mut v, 23.0, ui.FACE_SEMIBOLD, 1.0))
+            let all = review.selected.len() == review.candidates.len()
+            v.row("header", ui.Box { align: .Center }) { mut v =>
+                v.text("heading", heading, font(mut v, 23.0, ui.FACE_SEMIBOLD, 1.0))
+                if choose && !empty {
+                    v.space()
+                    v.button_box("selectAll", if all { "Clear all" } else { "Select all" }, .Fixed(96.0), .Fixed(30.0), control(mut v, true), .SelectAllCaches)
+                }
+            }
             if review.stage == .Running {
-                v.text("progress", "Rechecking each folder before cleanup…", font(mut v, 14.0, ui.FACE_MEDIUM, 0.8))
+                let action = if review.action == .Permanent { "Deleting permanently" } else { "Moving to Recycle Bin" }
+                v.text("progress", "$action · ${review.problems.len() + 1} of $count", font(mut v, 14.0, ui.FACE_MEDIUM, 0.8))
                 return
             }
             let help = if finished { "Review the result for each folder below." }
                 else if empty && a.picked.is_some() { "This item is for inspection only. Close its details to review other folders." }
                 else if empty { "No eligible caches match this view. Cleanup requires complete cache folders on a local NTFS drive." }
                 else if confirm { "This bypasses the Recycle Bin and removes all contents. You can’t undo this action." }
-                else { "Select cache folders to remove, including all their contents. Check each path carefully." }
+                else { "Cleanup removes everything at each selected path, including files added since the scan." }
             v.text_box("help", help, .Fixed(618.0), .Hug, font(mut v, 14.0, ui.FACE_REGULAR, 0.85))
             if empty { v.space() } else {
-                v.scroll(if choose { "candidates" } else { "selection" }, ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                let paths = v.open_row("paths", ui.Box { h: .Fill })
+                v.scroll(review.list_key(), ui.Box { w: .Fixed(604.0), h: .Fill, gap: 6.0 }) { mut v =>
                     let nodes: view Vec<u32> = if choose { review.candidates } else { review.selected }
                     for i in 0..nodes.len() {
                         let node = nodes[i]
-                        let checked = choose && review.selected.contains(node)
+                        let checked = choose && (all || review.selected.contains(node))
                         let style = v.style(ui.Style { radius: 7.0, bg: .Some(ink(if checked { 0x513339 } else { BG }, 1.0)), hover_bg: if choose { .Some(ink(LIFTED, 1.0)) } else { .None } })
                         v.row_ix(i, ui.Box { w: .Fixed(604.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 10.0), style }) { mut v =>
                             if choose {
@@ -123,6 +212,8 @@ priv fn cleanup_dialog(a: App, mut v: ui.View<Msg>) {
                         }
                     }
                 }
+                review.scroll.draw(mut v)
+                v.end(move paths)
             }
             v.row("actions", ui.Box { align: .Center, gap: 10.0, h: .Fixed(36.0) }) { mut v =>
                 v.button_box("cancel", if finished || empty { "Close" } else if confirm { "Back" } else { "Cancel" }, .Fixed(82.0), .Fixed(36.0), control(mut v, true), .Up)
