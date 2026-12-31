@@ -234,6 +234,7 @@ test "a late batch keeps file identities independent of Cargo hints" {
         project.add_kid(3, std.bytes.of_str("log.bin").view_of(), false, BIG_FILE, 0)
         project.listed[0].kids_end = 2
         project.file_ids.push((3, EntryId { device: 7, ino: 9, seconds: 11, nanos: 13 }))
+        project.win_files.push((1, [WinFile { name: "log.bin", bytes: BIG_FILE, created: 7, written: 11 }]))
         project.cargo_targets.push((1, "G:/work/f1/f2"))
         d.merge(move project)
         d.merge(one(0, 1, 0))
@@ -244,6 +245,7 @@ test "a late batch keeps file identities independent of Cargo hints" {
         d.finish()
         let id = d.file_ids.get(3) ?? EntryId {}
         assert id.device == 7 && id.ino == 9 && id.seconds == 11 && id.nanos == 13
+        assert d.win_files.get_view(1) is .Some(files) && files.len() == 1 && files[0].name == "log.bin"
         assert d.denied == 0 && d.items.len() == 1 && d.items[0].node == 2
         if !p.0 && p.1 { assert d.items[0].kind == .Rust && d.items[0].configured }
         else { assert d.items[0].kind == .Caches && !d.items[0].configured }
@@ -1415,6 +1417,39 @@ test "compact checkboxes, review and confirmation queue each folder once and rep
     assert a.drained == 25_000_000 && a.disk.bytes(5) == 20_000_000 && a.results.len() == 4
 }
 
+test "Windows recycling needs confirmation and keeps unconfirmed moves on the map" {
+    if std.os.target_os() != 2 { return }
+    let a = project_folders()
+    a.disk.root = "D:/projects"
+    for it in mut a.disk.items {
+        it.identity = EntryId { device: 7, ino: it.node.to_u64(), ino_hi: 9 }
+        it.windows_eligible = true
+        a.disk.win_files.insert(it.node, [])
+    }
+    a.picked = .Some(6)
+    a.act(.Drain)
+    a.act(.Drain)
+    assert a.jobs.is_empty()
+    a.act(.ReviewBulk)
+    assert a.bulk.review && a.jobs.is_empty()
+    a.act(.Up)
+    a.act(.MoveBulk)
+    assert a.jobs.is_empty()
+    a.act(.ToggleFolder(5))
+    a.act(.ReviewBulk)
+    a.act(.MoveBulk)
+    a.act(.MoveBulk)
+    assert a.jobs.len() == 2 && a.bulk.pending == 2
+    assert a.jobs[0] is .Recycle { node: 6, review: .Some(_) } && a.jobs[1] is .Recycle { node: 5, review: .Some(_) }
+    a.take(.Trashed { node: 6, problem: "" })
+    a.take(.Trashed { node: 5, problem: "Cancelled" })
+    assert !a.busy && a.disk.bytes(6) == 0 && a.disk.bytes(5) == 20_000_000
+    assert a.recycle_results.len() == 2 && a.recycle_results[0].1 == "Recycled"
+    assert a.recycle_results[1].0.ends_with("\\project5") && a.recycle_results[1].1 == "Cancelled"
+    a.act(.ClearBulk)
+    assert a.recycle_results.is_empty()
+}
+
 test "Windows root checks use whole folder names regardless of case" {
     assert windows_project_root("C:/")
     assert windows_project_root("D:/src/LibraryClients")
@@ -1440,6 +1475,11 @@ test "Windows rejects a cache tag whose length changed without a new timestamp" 
         assert !win_cache_tag(dir, write, 44, mut buf)
         assert !win_cache_tag(dir, write - 1, 43, mut buf)
     }
+}
+
+priv fn Disk.same_windows_cache(d: Disk, it: Item) -> bool needs { std.os.Libc, Folder } {
+    let .Some(cache) = d.cache_snapshot(it) else { return false }
+    cache.unchanged()
 }
 
 test "Windows cache identity follows the directory, not its name" {
@@ -1507,6 +1547,48 @@ test "Windows cache identity follows the directory, not its name" {
         put("$heads/GPUCache/feature")?
         let refs = read_disk_mode(heads, true)
         assert refs.files == 1 && refs.items.len() == 1 && refs.items[0].identity == EntryId {}
+    }
+}
+
+test "Windows recheck detects a small file change hidden by folder totals" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.text.replace(dir.path(), "\\", "/")
+        let path = "$root/GPUCache"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.write("$path/old", [1])?
+        std.sys.Fs.write("$path/new", [2])?
+        std.sys.Fs.set_times("$path/old", .Omit, .At { value: std.time.Timestamp { ns: 1_704_067_200_000_000_000 } })?
+        let d = read_disk_mode(root, true)
+        let it = d.items[0]
+        assert d.same_windows_cache(it)
+        std.sys.Fs.set_times("$path/old", .Omit, .At { value: std.time.Timestamp { ns: 1_704_067_201_000_000_000 } })?
+        assert !d.same_windows_cache(it)
+    }
+}
+
+test "Windows recheck requires an identity for each cache subfolder" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.text.replace(dir.path(), "\\", "/")
+        let path = "$root/GPUCache/sub/empty"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.write("$root/GPUCache/sub/data", [1])?
+        let inventory = read_disk(root)
+        assert inventory.folder_ids.is_empty() && inventory.win_files.is_empty()
+        let d = read_disk_mode(root, true)
+        let it = d.items[0]
+        assert d.same_windows_cache(it) && !d.can_trash(it.node)
+        let sub = d.nodes[it.node.to_u64()].first
+        let empty = d.nodes[sub.to_u64()].first
+        let .Some(actual) = std.sys.Fs.stat(path)?.file_id() else { assert false; return }
+        let id = d.folder_ids.remove(empty) ?? EntryId {}
+        assert id.device == actual.dev && id.ino == actual.low && id.ino_hi == actual.high
+        assert !d.same_windows_cache(it)
     }
 }
 

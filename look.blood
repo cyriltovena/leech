@@ -385,6 +385,20 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
     let inner = PANEL_W - 44.0
     v.col("panel", ui.Box { w: .Fixed(PANEL_W), h: .Fill, pad: ui.Insets { left: 22.0, top: 18.0, right: 22.0, bottom: 18.0 } }) { mut v =>
         let d: view Disk = a.disk
+        if !a.recycle_results.is_empty() && a.bulk.pending == 0 {
+            v.text("results", "Recycle Bin results", font(mut v, 21.0, ui.FACE_SEMIBOLD, 1.0))
+            v.spacer("listGap", .Fill, .Fixed(14.0))
+            v.scroll("recyclePaths", ui.Box { w: .Fixed(inner), h: .Fill }) { mut v =>
+                for i in 0..a.recycle_results.len() {
+                    v.col("result$i", ui.Box { w: .Fixed(inner), gap: 4.0, pad: ui.Insets { bottom: 14.0 } }) { mut v =>
+                        v.text("status", a.recycle_results[i].1, font(mut v, 13.0, ui.FACE_SEMIBOLD, 1.0))
+                        v.text_box("path", a.recycle_results[i].0, .Fixed(inner), .Hug, font(mut v, 12.0, ui.FACE_REGULAR, 0.84))
+                    }
+                }
+            }
+            v.button_box("done", "Done", .Fixed(inner), .Fixed(34.0), control(mut v, true), .ClearBulk)
+            return
+        }
         if a.selecting_items() { bulk_review(a, mut v, inner); return }
         let unit = if a.filters.trees { if a.results.len() == 1 { "worktree" } else { "worktrees" } } else if a.results.len() == 1 { "folder" } else { "folders" }
         let lead = if a.reading { "Reading ${count_text(d.files)} files" } else { "${count_text(a.results.len())} $unit to review" }
@@ -594,6 +608,7 @@ pub fn title(d: Disk, it: Item) -> str {
 }
 
 priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
+    let win = std.os.target_os() == 2
     let count = a.bulk.nodes.len()
     let manual = a.selecting_items()
     let label = if manual { if count == 1 { "1 item" } else { "${count_text(count)} items" } }
@@ -612,7 +627,8 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
                     v.space()
                     v.text("bytes", size_text(a.disk.bytes(node)), font(mut v, 13.0, ui.FACE_MEDIUM, 0.82))
                 }
-                v.text_box("path", path_text(a, node), .Fixed(w), .Hug, font(mut v, 12.0, ui.FACE_REGULAR, 0.70))
+                let path = if win { std.text.replace(a.disk.path(node), "/", "\\") } else { path_text(a, node) }
+                v.text_box("path", path, .Fixed(w), .Hug, font(mut v, 12.0, ui.FACE_REGULAR, 0.70))
                 if !a.bulk.review && !a.can_select_item(node) && !a.disk.can_trash(node) {
                     v.text_box("protected", selection_hint(a, node), .Fixed(w), .Hug, font(mut v, 12.0, ui.FACE_MEDIUM, 0.88))
                 }
@@ -635,16 +651,17 @@ priv fn bulk_review(a: App, mut v: ui.View<Msg>, w: f32) {
         return
     }
     if a.bulk.pending > 0 {
-        v.text("progress", "Moving to Trash · ${a.bulk.pending} left", font(mut v, 13.0, ui.FACE_MEDIUM, 0.9))
+        let destination = if win { "Recycle Bin" } else { "Trash" }
+        v.text("progress", "Moving to $destination · ${a.bulk.pending} left", font(mut v, 13.0, ui.FACE_MEDIUM, 0.9))
         return
     }
     v.text("notice", "Check all paths. Folders include all contents.", font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
     v.spacer("confirmGap", .Fill, .Fixed(8.0))
     v.row("confirm", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
-        let back: f32 = if manual { 104.0 } else { 70.0 }
+        let back: f32 = if win { 120.0 } else if manual { 104.0 } else { 70.0 }
         v.button_box("back", "Back", .Fixed(back), .Fixed(34.0), control(mut v, false), .Up)
         let red = v.style(ui.Style { radius: 8.0, font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, pad: ui.Insets.xy(2.0, 5.0), color: .Some(ink(BONE, 1.0)), bg: .Some(ink(FRESH, 1.0)), hover_bg: .Some(ink(0xec2a40, 1.0)) })
-        v.button_box("confirm", "Move $label to Trash", .Fixed(w - back - 8.0), .Fixed(34.0), red, .MoveBulk)
+        v.button_box("confirm", if win { "Move to Recycle Bin" } else { "Move $label to Trash" }, .Fixed(w - back - 8.0), .Fixed(34.0), red, .MoveBulk)
     }
 }
 
@@ -656,7 +673,7 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if !a.filters.trees && a.note == "" {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
-                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
+                    v.text("help", if std.os.target_os() == 2 { "Check eligible caches or inspect a folder" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
                 } else {
                     v.text("total", "${a.bulk.nodes.len()} selected · ${size_text(a.bulk_size())}", font(mut v, 12.0, ui.FACE_SEMIBOLD, 1.0))
                     v.space()
@@ -760,6 +777,11 @@ priv fn card(a: App, d: Disk, node: u32, mut v: ui.View<Msg>, w: f32) {
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             let can_trash = d.can_trash(node)
             let personal = item.is_none() && a.can_select_item(node)
+            if can_trash && std.os.target_os() == 2 {
+                v.button_box("review", "Review", .Fixed(100.0), .Fixed(34.0), control(mut v, true), .ReviewBulk)
+                v.button_box("reveal", "Show in File Explorer", .Fixed(w - 142.0), .Fixed(34.0), plain, .Reveal)
+                return
+            }
             if personal {
                 v.button_box("selectItem", "Select for Trash", .Fixed(w - 34.0 - 84.0), .Fixed(34.0), plain, .ToggleItem(node))
             } else if can_trash {

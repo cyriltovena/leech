@@ -15,7 +15,7 @@ priv const EBB: f32 = 0.95
 priv const REFRESH: f32 = 0.16
 
 @derive(Copy) pub enum TrashTarget { Cache, File, Folder { bytes: u64, files: u32 } }
-pub enum Job { Scan, Check { node: u32, path: str, online: bool }, Trash { node: u32, path: str, identity: EntryId, target: TrashTarget }, Reveal { path: str }, OpenFolder { path: str }, Browse { path: str }, ListVolumes, Navigate { path: str, mount: Option<u64> } }
+pub enum Job { Scan, Check { node: u32, path: str, online: bool }, Trash { node: u32, path: str, identity: EntryId, target: TrashTarget }, Recycle { node: u32, review: Option<WinReview> }, Reveal { path: str }, OpenFolder { path: str }, Browse { path: str }, ListVolumes, Navigate { path: str, mount: Option<u64> } }
 pub enum Done { Checked { node: u32, review: Review }, Trashed { node: u32, problem: str }, Volumes(Vec<Mount>), Navigated(Navigation) }
 
 @derive(Copy, Eq) pub enum Gesture { Select, Extend, Open, Menu }
@@ -83,6 +83,7 @@ pub struct App {
     /// The next press of the button moves the picked folder to the Trash.
     armed: bool = false
     bulk: Bulk = Bulk {}
+    recycle_results: Vec<(str, str)> = []
     busy: bool = false
     note: str = ""
     /// The large number, on its way to the true one.
@@ -330,6 +331,10 @@ fn App.filter_changed(mut a: App) {
 
 pub fn App.act(mut a: App, msg: Msg) {
     if a.bulk.pending > 0 { return }
+    if !a.recycle_results.is_empty() {
+        if msg is .ClearBulk || msg is .Up { a.recycle_results.clear() }
+        return
+    }
     if a.bulk.review {
         match msg {
             .Press { .. } | .Release { .. } | .ToggleItem(_) => return
@@ -538,6 +543,7 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
         .Locate => { if a.picked is .Some(node) { a.go(a.disk.parent(node)) } }
         .Drain => {
+            if std.os.target_os() == 2 { return }
             let .Some(it) = a.item() else { return }
             if a.busy || a.reading || !a.disk.can_trash(it.node) { return }
             if !a.armed { a.armed = true; return }
