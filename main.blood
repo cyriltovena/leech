@@ -132,7 +132,7 @@ fn personal_path(path: str, home: str) -> bool needs { std.os.Libc } {
 }
 
 /// Runs the slow desktop tools away from the window's thread.
-fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: str, closing: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, Folder, Volume } {
+fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: str, closing: std.sync.Atomic<bool>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, Folder, Volume } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {

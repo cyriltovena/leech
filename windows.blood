@@ -185,12 +185,14 @@ fn Disk.windows_eligible(d: Disk, it: Item) -> bool {
         classify(name, "", "", 0, d.nodes[folder.parent.to_u64()].marks, true) == .Some(it.kind)
 }
 
+priv struct WinFolder { identity: EntryId, marks: u16, files: Vec<WinFile> }
+
 /// Only the confirmed subtree and its ancestor markers travel to the worker.
 struct WinReview {
     path: str
     identity: EntryId
     parents: Vec<(str, u16)> = []
-    folders: std.Map<str, (EntryId, u16, Vec<WinFile>)> = std.Map.new()
+    folders: std.Map<str, WinFolder> = std.Map.new()
 }
 
 fn Disk.windows_review(d: Disk, node: u32) -> Option<WinReview> {
@@ -215,7 +217,7 @@ fn Disk.cache_snapshot(d: Disk, it: Item) -> Option<WinReview> {
         let files = try { d.win_files.get(node)? } catch { NotFound {} => return .None }
         let prior = d.nodes[node.to_u64()]
         if !prior.dir || expected.device == 0 { return .None }
-        review.folders.insert(d.path(node), (expected, prior.marks, move files))
+        review.folders.insert(d.path(node), WinFolder { identity: expected, marks: prior.marks, files: move files })
         let child = prior.first
         while child != NONE {
             let c = d.nodes[child.to_u64()]
@@ -226,12 +228,12 @@ fn Disk.cache_snapshot(d: Disk, it: Item) -> Option<WinReview> {
     .Some(move review)
 }
 
-fn Disk.revalidate_windows_cache(d: Disk, node: u32) -> bool needs { std.os.Libc, Folder } {
+fn Disk.revalidate_windows_cache(d: Disk, node: u32) -> bool needs { std.tasks.Tasks, std.os.Libc, Folder } {
     let .Some(cache) = d.windows_review(node) else { return false }
     cache.unchanged()
 }
 
-fn recycle_windows_cache(move cache: WinReview, closing: std.sync.Atomic<bool>) -> str needs { std.os.Libc, Folder } {
+fn recycle_windows_cache(move cache: WinReview, closing: std.sync.Atomic<bool>) -> str needs { std.tasks.Tasks, std.os.Libc, Folder } {
     if std.os.target_os() != 2 || !cache.unchanged() { return "Changed" }
     let id = cache.identity
     if closing.load(.Acquire) { return "Cancelled" }
@@ -257,14 +259,14 @@ priv fn win_same_directory(path: str, expected: EntryId, created: u64) -> bool n
 
 /// Refresh parent markers, then visit only the selected subtree. A new Git
 /// checkout deep inside a cache need not change the cache's own timestamp.
-fn WinReview.unchanged(mut cache: WinReview) -> bool needs { std.os.Libc, Folder } {
+fn WinReview.unchanged(mut cache: WinReview) -> bool needs { std.tasks.Tasks, std.os.Libc, Folder } {
     let path = cache.path.clone()
     let id = std.sys.FileId { dev: cache.identity.device, low: cache.identity.ino, high: cache.identity.ino_hi }
     if !win_safe_root(path, .Some(id)) { return false }
     let scan = Scan.new()
     scan.win_review = true
     defer (move scan).close()
-    let buf = std.bytes.Bytes.zeroed(CHUNK)
+    let buf = std.bytes.Bytes.zeroed(16385)
     // Replay the original ancestry so that a newly tagged parent cannot be
     // mistaken for a scan root. Never recurse into a sibling.
     let n = cache.parents.len()
@@ -284,18 +286,49 @@ fn WinReview.unchanged(mut cache: WinReview) -> bool needs { std.os.Libc, Folder
         if mine.len() != 1 || mine[0].win_blocked || mine[0].win_beside != cache.parents[at].1 { return false }
     }
     let created = mine[0].win_created
+    // More than four workers mostly contend on the same NTFS ancestors.
+    let workers = std.num.clamp(std.os.cpu_count(), 1, 4)
+    let next = std.sync.Channel.unbounded<Vec<Work>>()
+    defer (move next).release()
     while !mine.is_empty() {
-        let job = try { mine.pop()? } catch { NotFound {} => return false }
-        let folder = std.text.from_utf8_lossy(job.path.view_of())
-        let .Some(prior) = cache.folders.remove(folder) else { return false }
-        if !win_same_directory(folder, prior.0, job.win_created) { return false }
-        let out = Batch.new()
-        scan.list(job, mut buf, mut mine, mut out)
-        let me = out.listed[0]
-        if me.skipped || me.denied || (me.marks & GIT) != 0 || (me.marks & BARE) == BARE { return false }
-        if me.identity != prior.0 || me.marks != prior.1 || out.win_files.len() != 1 || prior.2 != out.win_files[0].1 { return false }
+        // Consume each path exactly once before sharing the read-only level.
+        let level: Vec<(Work, WinFolder)> = []
+        for job in move std.mem.replace(mut mine, []) {
+            let folder = std.text.from_utf8_lossy(job.path.view_of())
+            let .Some(prior) = cache.folders.remove(folder) else { return false }
+            level.push((move job, move prior))
+        }
+        if level.len() == 1 {
+            if !scan.check_folder(level[0].0, level[0].1, mut buf, mut mine) { return false }
+            continue
+        }
+        let n = std.num.min(workers, level.len())
+        std.tasks.parallel_for(n, |worker: u64| -> () {
+            let scratch = std.bytes.Bytes.zeroed(16385)
+            let children: Vec<Work> = []
+            let i = worker
+            while i < level.len() && !scan.stop.load(.Acquire) {
+                if !scan.check_folder(level[i].0, level[i].1, mut scratch, mut children) { scan.cancel(); return }
+                i += n
+            }
+            if next.try_send(move children) is .Err(_) { scan.cancel() }
+        })
+        if scan.stop.load(.Acquire) { return false }
+        for _ in 0..n {
+            let .Ok(children) = next.try_recv() else { return false }
+            for child in move children { mine.push(move child) }
+        }
     }
     cache.folders.is_empty() && win_same_directory(path, cache.identity, created)
+}
+
+priv fn Scan.check_folder(s: Scan, job: Work, prior: WinFolder, mut buf: std.bytes.Bytes, mut mine: Vec<Work>) -> bool needs { std.os.Libc, Folder } {
+    if !win_same_directory(std.text.from_utf8_lossy(job.path.view_of()), prior.identity, job.win_created) { return false }
+    let out = Batch.new()
+    s.list(job, mut buf, mut mine, mut out)
+    let me = out.listed[0]
+    !me.skipped && !me.denied && (me.marks & GIT) == 0 && (me.marks & BARE) != BARE &&
+        me.identity == prior.identity && me.marks == prior.marks && out.win_files.len() == 1 && prior.files == out.win_files[0].1
 }
 
 fn Scan.list_windows(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {

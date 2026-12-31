@@ -1477,7 +1477,7 @@ test "Windows rejects a cache tag whose length changed without a new timestamp" 
     }
 }
 
-priv fn Disk.same_windows_cache(d: Disk, it: Item) -> bool needs { std.os.Libc, Folder } {
+priv fn Disk.same_windows_cache(d: Disk, it: Item) -> bool needs { std.tasks.Tasks, std.os.Libc, Folder } {
     let .Some(cache) = d.cache_snapshot(it) else { return false }
     cache.unchanged()
 }
@@ -1566,6 +1566,29 @@ test "Windows recheck detects a small file change hidden by folder totals" {
         assert d.same_windows_cache(it)
         std.sys.Fs.set_times("$path/old", .Omit, .At { value: std.time.Timestamp { ns: 1_704_067_201_000_000_000 } })?
         assert !d.same_windows_cache(it)
+    }
+}
+
+test "Windows recheck accounts for every branch of a wide cache" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("leech")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.text.replace(dir.path(), "\\", "/")
+        let cache = "$root/GPUCache"
+        for i in 0..32u64 {
+            std.sys.Fs.make_dir_all("$cache/p$i/sub")?
+            std.sys.Fs.write("$cache/p$i/sub/data", [1])?
+        }
+        let d = read_disk_mode(root, true)
+        let it = d.items[0]
+        assert d.same_windows_cache(it)
+        std.sys.Fs.write("$cache/p17/sub/data", [1, 2])?
+        assert !d.same_windows_cache(it)
+        let updated = read_disk_mode(root, true)
+        assert updated.same_windows_cache(updated.items[0])
+        std.sys.Fs.write("$cache/p3/sub/.git", [1])?
+        assert !updated.same_windows_cache(updated.items[0])
     }
 }
 
