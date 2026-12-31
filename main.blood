@@ -216,7 +216,7 @@ priv fn time_scan(root: str, now: u32, report: ScanReport) -> u8 needs { std.sys
     let start = std.perf.now_ns()
     scope {
         let reader = fork { scan.run(root) }
-        while scan.merge_into(mut d, 1_000_000_000) { let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => break } }
+        while scan.next() is .Some(b) { d.merge(move b) }
         reader.join_ok()
     }
     let read = std.perf.now_ns()

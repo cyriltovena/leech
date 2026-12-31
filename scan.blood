@@ -6,6 +6,8 @@ namespace leech
 priv const BIG_FILE: u64 = 1_000_000
 /// More threads than this wait for each other in the file system instead of reading.
 priv const MAX_WORKERS: u64 = 8
+/// Windows review workers can share a single walk to the same cache root.
+priv const WIN_REVIEW_WORKERS: u64 = 16
 priv const CHUNK: u64 = 256 * 1024
 /// The contents are in the cloud. To list the folder would download it.
 priv const DATALESS: u32 = 0x4000_0000
@@ -157,12 +159,16 @@ fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.by
 
 priv struct WinCheck {
     before: u64 = 0, folder: str = "", id: Option<std.sys.FileId> = .None
-    dir: Option<std.os.DirFd> = .None
+    dir: Option<std.sync.Shared<std.os.DirFd>> = .None
+}
+
+fn win_release_dir(move dir: std.sync.Shared<std.os.DirFd>) needs { std.os.Libc } {
+    (move dir).release_with(|move fd: std.os.DirFd| -> () { std.os.DirFd.close_quiet(move fd) })
 }
 
 fn WinCheck.close(move check: WinCheck) needs { std.os.Libc } {
     let WinCheck { dir, .. } = move check
-    if move dir is .Some(h) { std.os.DirFd.close_quiet(move h) }
+    if move dir is .Some(h) { win_release_dir(move h) }
 }
 
 pub struct Scan {
@@ -226,7 +232,7 @@ pub fn Scan.run(s: Scan, root: str) needs { std.tasks.Tasks, std.os.Libc, Folder
     let path = std.bytes.Bytes.with_capacity(actual.len())
     path.push_str(actual)
     let _ = s.todo.send(Work { id: 0, path, cleanup })
-    let n = std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS)
+    let n = std.num.clamp(std.os.cpu_count(), 2, if s.win_review { WIN_REVIEW_WORKERS } else { MAX_WORKERS })
     std.tasks.parallel_for(n, |_: u64| -> () { list_all(s) })
     // The UI can keep the scan alive until the next rescan.
     if s.win_review {

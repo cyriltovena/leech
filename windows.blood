@@ -112,14 +112,14 @@ priv fn Scan.win_parent(s: Scan, mut last: WinCheck, ticket: u64, folder: str, i
             std.os.DirFd.close_quiet(move dir)
             return false
         }
-        let checked = WinCheck { before, folder: folder.clone(), id: .Some(id), dir: .Some(move dir) }
+        let checked = WinCheck { before, folder: folder.clone(), id: .Some(id), dir: .Some(std.sync.Shared.new(move dir)) }
         WinCheck.close(std.mem.replace(mut last, move checked))
         true
     } catch { std.os.Errno { .. } => false }
 }
 
-/// Open the first child while the verified parent is held. Each worker owns
-/// its child handle and checks all remaining components independently.
+/// Keep the verified parent alive while opening the child outside the lock.
+/// A later walk can replace the shared entry without closing this worker's handle.
 priv fn Scan.win_open(s: Scan, path: str, cache: Option<(u64, std.sys.FileId)>) -> std.os.DirFd needs { std.os.Libc, Folder } fails { std.os.Errno } {
     let .Some((end, id)) = cache else { return win_open_local(path, s.win_revalidating)? }
     let denied = std.os.Errno { code: std.os.EPERM }
@@ -127,9 +127,14 @@ priv fn Scan.win_open(s: Scan, path: str, cache: Option<(u64, std.sys.FileId)>) 
     let root = path[0..end].clone()
     let parts = path[end + 1..path.len()].clone().split("/")
     let ticket = s.win_requests.fetch_add(1, .AcqRel)
-    let result = s.win_check.with(|mut last: WinCheck| -> Option<std.os.DirFd> {
+    let held = s.win_check.with(|mut last: WinCheck| -> Option<std.sync.Shared<std.os.DirFd>> {
         if !s.win_parent(mut last, ticket, root, id) { return .None }
         let .Some(parent) = last.dir else { return .None }
+        .Some(parent.share())
+    })
+    let .Some(shared) = move held else { fail denied }
+    defer win_release_dir(move shared)
+    let result = shared.with(|parent: std.os.DirFd| -> Option<std.os.DirFd> {
         try { .Some(win_child(parent, parts[0], s.win_revalidating)?) } catch { std.os.Errno { .. } => .None }
     })
     let .Some(dir) = move result else { fail denied }
@@ -324,7 +329,7 @@ fn WinReview.unchanged(mut cache: WinReview) -> bool needs { std.tasks.Tasks, st
         if mine.len() != 1 || mine[0].win_blocked || mine[0].win_beside != cache.parents[at].1 { return false }
     }
     let created = mine[0].win_created
-    let workers = std.num.clamp(std.os.cpu_count(), 1, MAX_WORKERS)
+    let workers = std.num.clamp(std.os.cpu_count(), 1, WIN_REVIEW_WORKERS)
     let next = std.sync.Channel.unbounded<Vec<Work>>()
     defer (move next).release()
     while !mine.is_empty() {
