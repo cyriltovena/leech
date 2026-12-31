@@ -138,7 +138,7 @@ In builds with **Cleanup…**, click it to review eligible folders in the curren
 ![Windows cleanup dialog with one cache selected](docs/windows-cleanup.png)
 
 - **Move to Recycle Bin** lets you restore the folder from Windows. If the drive cannot recycle it, Leech reports the failure and never retries as a permanent deletion.
-- **Delete permanently…** opens a second confirmation. **Delete forever** removes the selected folders and their contents without using the Recycle Bin. This cannot be undone. **Back** returns to the selection.
+- **Delete permanently…** opens a [second confirmation](docs/windows-delete-confirmation.png). **Delete forever** removes the selected folders and their contents without using the Recycle Bin. This cannot be undone. **Back** returns to the selection.
 
 The desktop scan records cache identities on fixed local NTFS drives. Leech checks that `CACHEDIR.TAG` is a regular file starting with the exact 43-byte signature. A tag alone never authorizes cleanup. Scan roots, individual files, incomplete caches, configured Cargo targets and caches containing Git checkouts, linked worktrees or bare repositories stay out of cleanup.
 
