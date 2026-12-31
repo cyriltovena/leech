@@ -133,7 +133,7 @@ Use **Copy Path** (`Ctrl+Shift+C`) to copy the full path of the item in the insp
 
 ### Windows cleanup
 
-In builds with **Cleanup…**, click it to review eligible folders in the current results. If you already picked a folder, the dialog shows only that folder. **Select all** checks every folder in the dialog, including those below the visible rows. **Clear all** unchecks them. Scroll or drag the scrollbar to review the full paths. The scrollbar fades when idle. **Cancel** or Escape closes the review without changing files.
+Click **Cleanup…** to see all current results across pages. The dialog shows the total and how many folders are eligible. If you picked a matching folder, it appears first and is checked if eligible. **Select all** checks all eligible folders, including those below the visible rows. **Review only** rows explain why they cannot be selected. **Clear all** unchecks the selection. Scroll or drag the scrollbar to review the full paths. The scrollbar fades when idle. **Cancel** or Escape closes the review without changing files.
 
 ![Windows cleanup dialog with one cache selected](docs/windows-cleanup.png)
 
@@ -142,7 +142,7 @@ In builds with **Cleanup…**, click it to review eligible folders in the curren
 
 The desktop scan records cache identities on fixed local NTFS drives. Leech checks that `CACHEDIR.TAG` is a regular file starting with the exact 43-byte signature. A tag alone never authorizes cleanup. Scan roots, individual files, incomplete caches, configured Cargo targets and caches containing Git checkouts, linked worktrees or bare repositories stay out of cleanup.
 
-Cleanup uses the paths from the original scan. Leech sends them to Windows immediately after confirmation without checking their identities or contents again. **If a folder changes or is replaced, cleanup can remove the replacement and any new files.** Close applications that might change these folders and rescan if needed. The dialog shows progress and reports each result. If a permanent deletion fails partway through, rescan to see what remains.
+Cleanup uses the paths from the original scan without checking their identities or contents again. **If a folder changes or is replaced, cleanup can remove the replacement and any new files.** Close applications that might change these folders and rescan if needed. Permanent deletion processes up to four folders at a time. Recycling runs one folder at a time. The dialog shows each folder's status and counts finished and failed operations. If a permanent deletion fails partway through, rescan to see what remains.
 
 For an unprotected, tagged cache already in the scan, a local Cargo project’s `build.target-dir` can identify a direct child of the project or its parent as a Rust build. Names must match exactly. The directory may be shared. Leech does not follow the configured path or infer past environment or command-line overrides.
 

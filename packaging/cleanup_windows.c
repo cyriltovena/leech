@@ -1,4 +1,4 @@
-// The desktop worker submits each confirmed path directly to the Windows Shell.
+// Only recycling needs the Windows Shell.
 #define COBJMACROS
 #include <windows.h>
 #include <shlobj.h>
@@ -25,29 +25,13 @@ done:
     return ok;
 }
 
-// Only the separate permanent confirmation reaches this operation. Fail without prompting for elevation.
-static BOOL delete_cache(IShellItem *item) {
-    IFileOperation *op = NULL;
-    if (FAILED(CoCreateInstance(&CLSID_FileOperation, NULL, CLSCTX_INPROC_SERVER,
-                                &IID_IFileOperation, (void **)&op))) return FALSE;
-    BOOL aborted = TRUE;
-    BOOL ok = SUCCEEDED(IFileOperation_SetOperationFlags(op, FOF_NO_UI | FOFX_EARLYFAILURE |
-                        FOF_NORECURSEREPARSE)) &&
-              SUCCEEDED(IFileOperation_DeleteItem(op, item, NULL)) &&
-              IFileOperation_PerformOperations(op) == S_OK &&
-              SUCCEEDED(IFileOperation_GetAnyOperationsAborted(op, &aborted)) && !aborted;
-    IFileOperation_Release(op);
-    return ok;
-}
-
 // Return success only when the requested operation completed and the original path is gone.
-int32_t leech_clean_cache(const wchar_t *path, int32_t permanent) {
-    if (permanent != 0 && permanent != 1) return 0;
+int32_t leech_recycle_cache(const wchar_t *path) {
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 0;
     IShellItem *item = NULL;
     BOOL ok = FALSE;
     if (SUCCEEDED(SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)&item))) {
-        ok = permanent ? delete_cache(item) : recycle_cache(item);
+        ok = recycle_cache(item);
         IShellItem_Release(item);
     }
     ok = ok && GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
