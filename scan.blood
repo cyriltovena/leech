@@ -7,7 +7,7 @@ priv const BIG_FILE: u64 = 1_000_000
 /// More threads than this wait for each other in the file system instead of reading.
 priv const MAX_WORKERS: u64 = 8
 /// Windows review workers can share a single walk to the same cache root.
-priv const WIN_REVIEW_WORKERS: u64 = 16
+priv const WIN_REVIEW_WORKERS: u64 = 12
 priv const CHUNK: u64 = 256 * 1024
 /// The contents are in the cloud. To list the folder would download it.
 priv const DATALESS: u32 = 0x4000_0000

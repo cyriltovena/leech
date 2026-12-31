@@ -1600,14 +1600,14 @@ test "Windows recheck accounts for every branch of a wide cache" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.text.replace(dir.path(), "\\", "/")
         let cache = "$root/GPUCache"
-        for i in 0..32u64 {
+        for i in 0..145u64 {
             std.sys.Fs.make_dir_all("$cache/p$i/sub")?
             std.sys.Fs.write("$cache/p$i/sub/data", [1])?
         }
         let d = read_disk_mode(root, true)
         let it = d.items[0]
         assert d.same_windows_cache(it)
-        std.sys.Fs.write("$cache/p17/sub/data", [1, 2])?
+        std.sys.Fs.write("$cache/p144/sub/data", [1, 2])?
         assert !d.same_windows_cache(it)
         let updated = read_disk_mode(root, true)
         assert updated.same_windows_cache(updated.items[0])
