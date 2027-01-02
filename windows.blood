@@ -167,7 +167,7 @@ priv fn win_cache(folder: str, job: Work, tag_write: u64, tag_size: u64, mut me:
     } catch { std.os.Errno { .. } => EntryId {} }
 }
 
-/// A scan can qualify a cache for later revalidation, never authorize a move.
+/// Qualify a cache for the cleanup dialog or the optional CLI recheck.
 fn Disk.windows_eligible(d: Disk, it: Item) -> bool {
     if it.node == 0 || !it.kind.drains() || it.inspect_only || it.gone { return false }
     if it.identity.device == 0 || (it.identity.ino | it.identity.ino_hi) == 0 { return false }

@@ -48,6 +48,7 @@ priv fn fit<M>(mut v: ui.View<M>, s: str, w: f32, f: ui.Font, cut: Cut) -> str {
 }
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
+    if a.cleanup.stage != .Closed { cleanup_dialog(a, mut v); return }
     let (mw, mh) = a.map_size()
     if std.os.target_os() == 1 {
         if (a.picked.is_some() || !a.bulk.nodes.is_empty()) && !a.bulk.review {
@@ -415,7 +416,8 @@ priv fn panel(a: App, mut v: ui.View<Msg>) {
         if a.bulk.review { bulk_review(a, mut v, inner); return }
         v.row("source", ui.Box { w: .Fixed(inner), gap: 5.0, h: .Fixed(28.0) }) { mut v =>
             let half = (inner - 5.0) * 0.5
-            v.button_box("cleanup", "Cleanup", .Fixed(half), .Fixed(28.0), control(mut v, !a.filters.trees), .Trees(false))
+            let cleanup: Msg = if std.os.target_os() == 2 && !a.filters.trees { .WindowsCleanup } else { .Trees(false) }
+            v.button_box("cleanup", if cleanup is .WindowsCleanup { "Cleanup…" } else { "Cleanup" }, .Fixed(half), .Fixed(28.0), control(mut v, !a.filters.trees), move cleanup)
             v.button_box("trees", "Worktrees  ${count_text(d.trees.len())}", .Fixed(half), .Fixed(28.0), control(mut v, a.filters.trees), .Trees(true))
         }
         v.spacer("sourceGap", .Fill, .Fixed(10.0))
@@ -656,7 +658,7 @@ priv fn largest(a: App, d: Disk, mut v: ui.View<Msg>, w: f32) {
         if !a.filters.trees && a.note == "" {
             v.row("selection", ui.Box { w: .Fixed(w), h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
                 if a.bulk.nodes.is_empty() {
-                    v.text("help", if std.os.target_os() == 2 { "Select a folder to review in File Explorer" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
+                    v.text("help", if std.os.target_os() == 2 { "Use Cleanup… to review eligible folders" } else { "Check folders for bulk cleanup" }, font(mut v, 12.0, ui.FACE_MEDIUM, 0.8))
                 } else {
                     v.text("total", "${a.bulk.nodes.len()} selected · ${size_text(a.bulk_size())}", font(mut v, 12.0, ui.FACE_SEMIBOLD, 1.0))
                     v.space()
