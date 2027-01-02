@@ -1,6 +1,6 @@
 Package {
     name: "leech"
-    version: "0.1.12"
+    version: "0.1.13"
     windows: Windows { icon: "packaging/Leech.ico", product: "Leech", description: "Leech" }
     entry: "leech.main"
     ffi: Ffi {

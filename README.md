@@ -145,7 +145,7 @@ Choose **This PC** to see drives, **Folder…** (`Ctrl+O`) to start at the curre
 .\Leech.exe "D:\Projects"
 ```
 
-**Manual updates** — Some releases omit Windows. [v0.1.12](https://github.com/cyriltovena/leech/releases/tag/v0.1.12) includes `leech-0.1.12-windows-x64.zip` and `SHA256SUMS`. Quit Leech and extract the verified ZIP into a new folder. Keep the previous folder until the new copy opens and scans correctly.
+**Manual updates** — Some releases omit Windows. [v0.1.13](https://github.com/cyriltovena/leech/releases/tag/v0.1.13) includes `leech-0.1.13-windows-x64.zip` and `SHA256SUMS`. Quit Leech and extract the verified ZIP into a new folder. Keep the previous folder until the new copy opens and scans correctly.
 
 **Rescan** (`Ctrl+R`) scans the entire map again and refreshes the scan time and free space. In **Flat**, open a subfolder and press `Ctrl+Shift+R` to scan only that folder and its contents. It becomes the new map root. Use **Folder…** to reopen a parent. If the folder or drive is unavailable, Leech keeps the current map.
 

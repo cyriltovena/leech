@@ -55,7 +55,7 @@ index 5345197..594636e 100644
  void     ui_gpu_release_image(UiGpu *g, uint32_t image);
  // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.
 diff --git a/linux/wgpu_linux.c b/linux/wgpu_linux.c
-index 4c58f3c..d213f64 100644
+index 4c58f3c..6fbf6f4 100644
 --- a/linux/wgpu_linux.c
 +++ b/linux/wgpu_linux.c
 @@ -52,6 +52,8 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
@@ -180,46 +180,21 @@ index 4c58f3c..d213f64 100644
      return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->color_glyph_pso && g->stroke_pso && g->image_pso;
  }
 
-@@ -1121,45 +1163,23 @@ static void ensure_color_atlas(UiGpu *g) {
-     g->color_atlas = im;
+@@ -1149,17 +1191,23 @@ static void draw_glyphs(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
+     }
  }
 
--// Coalesces contiguous runs of monochrome R8 glyphs vs BGRA8 color-emoji glyphs (marked by
--// negative color.a) while preserving exact painter's order.
--static void draw_glyphs(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
--    if (count == 0) return;
--    if (!g->color_atlas.group && !g->color_atlas_failed) {
--        draw(rp, g->glyph_pso, first, count);
--        return;
--    }
--    uint32_t i = first, end = first + count;
--    while (i < end) {
--        bool is_color = glyph_is_color(&g->glyphs[i]);
--        uint32_t j = i + 1u;
--        while (j < end && glyph_is_color(&g->glyphs[j]) == is_color) j++;
--        if (is_color) {
--            if (g->color_atlas.group) {
--                wgpuRenderPassEncoderSetPipeline(rp, g->color_glyph_pso);
--                wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
--                wgpuRenderPassEncoderSetBindGroup(rp, 1, g->color_atlas.group, 0, NULL);
--                wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
--            }
--        } else {
--            wgpuRenderPassEncoderSetPipeline(rp, g->glyph_pso);
--            wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
--        }
--        i = j;
+-// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
+-// preserving exact painter's order.
 +static WGPURenderPipeline quad_pipeline(const UiGpu *g, uint32_t kind) {
 +    if (kind == 1u) return g->vibrancy_pso;
 +    if (kind > UI_QUAD_MATERIAL_BASE && kind <= UI_QUAD_MATERIAL_BASE + UI_LINUX_MATERIAL_SLOTS) {
 +        WGPURenderPipeline mat = g->material_pso[kind - UI_QUAD_MATERIAL_BASE - 1];
 +        if (mat) return mat;
-     }
++    }
 +    return g->quad_pso;
- }
-
--// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
--// preserving exact painter's order.
++}
++
 +// Coalesce contiguous runs with the same pipeline without changing painter's order.
  static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
 -    if (count == 0) return;
@@ -236,7 +211,7 @@ index 4c58f3c..d213f64 100644
          i = j;
      }
  }
-@@ -2130,6 +2150,9 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -2130,6 +2178,9 @@ void ui_gpu_destroy(UiGpu *g) {
      WGPURenderPipeline psos[6] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->color_glyph_pso, g->stroke_pso, g->image_pso };
      for (int i = 0; i < 6; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
      if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);
