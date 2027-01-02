@@ -1,0 +1,53 @@
+/// Compare disjoint parts of the scan root. No node IDs or cleanup state survive a scan.
+namespace leech
+
+struct RootSizes {
+    total: u64
+    folders: Map<str, u64> = Map.new()
+}
+
+struct Gain { name: str, bytes: u64 }
+struct ScanChanges { net: str, gains: Vec<Gain> = [] }
+
+/// Only called on completion. An interrupted scan never becomes a baseline, and a
+/// partial scan breaks the pair so its missing bytes cannot look like a gain or loss.
+fn App.record_sizes(mut a: App) {
+    let previous = std.mem.replace(mut a.baseline, .None)
+    if a.disk.nodes[0].incomplete { return }
+    let current = RootSizes { total: a.disk.bytes(0) }
+    let direct = current.total
+    let child = a.disk.nodes[0].first
+    while child != NONE {
+        if a.disk.is_dir(child) {
+            let name = a.disk.name(child)
+            // Lossy conversion can give different Unix names the same display path.
+            if name.contains("�") || current.folders.contains(name) { return }
+            let bytes = a.disk.bytes(child)
+            current.folders.insert(move name, bytes)
+            direct -= bytes
+        }
+        child = a.disk.nodes[child.to_u64()].next
+    }
+    // The empty relative path covers both individually listed files and loose bytes.
+    current.folders.insert("", direct)
+    match move previous {
+        .Some(before) => a.changes = .Some(current.since(before))
+        .None => {}
+    }
+    a.baseline = .Some(move current)
+}
+
+priv fn RootSizes.since(current: RootSizes, before: RootSizes) -> ScanChanges {
+    let net = if current.total > before.total { "+${size_text(current.total - before.total)}" }
+        else if current.total < before.total { "−${size_text(before.total - current.total)}" } else { "0 B" }
+    let changes = ScanChanges { net: move net }
+    for name in current.folders.keys_view() {
+        let bytes = current.folders.get(name) ?? 0
+        let old = before.folders.get(name) ?? 0
+        if bytes <= old { continue }
+        changes.gains.push(Gain { name: name.clone(), bytes: bytes - old })
+        changes.gains.sort_by { x, y => if x.bytes == y.bytes { x.name.cmp(y.name) } else { y.bytes.cmp(x.bytes) } }
+        if changes.gains.len() > 3 { changes.gains.truncate(3) }
+    }
+    changes
+}
