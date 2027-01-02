@@ -205,7 +205,7 @@ pub fn App.take(mut a: App, move done: Done) {
                     a.review = false
                     a.shown = 0.0
                     a.drained = 0
-                    a.start_scan(path, now)
+                    a.start_scan(real_root(path), now)
                 }
             }
         }
@@ -344,7 +344,10 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
     }
     match msg {
-        .Browse | .ScanHere | .Home | .Volumes | .MountAt(_) | .DismissNavigation => { a.navigate(msg); return }
+        .Browse | .ScanHere | .Home | .Volumes | .MountAt(_) | .DismissNavigation => {
+            if std.os.linux() || std.os.target_os() == 2 { a.navigate(msg) }
+            return
+        }
         .Up if a.volumes.is_some() => { a.volumes = .None; return }
         .Drain | .MoveBulk | .CheckTree(_) | .Rescan if a.navigating => return
         _ => {}
@@ -568,7 +571,7 @@ pub fn App.act(mut a: App, msg: Msg) {
         }
         .Rescan => {
             if a.busy { return }
-            if std.os.target_os() == 2 { a.navigate(msg) }
+            if std.os.target_os() == 1 || std.os.target_os() == 2 { a.navigate(msg) }
             else { a.start_scan(a.disk.root.clone(), a.disk.now) }
         }
         .Browse | .ScanHere | .Home | .Volumes | .MountAt(_) | .DismissNavigation => {}
@@ -576,12 +579,15 @@ pub fn App.act(mut a: App, msg: Msg) {
 }
 
 fn App.navigate(mut a: App, msg: Msg) {
-    if !std.os.linux() && std.os.target_os() != 2 { return }
     if msg is .DismissNavigation { a.nav_note = ""; return }
     if msg is .Volumes && a.volumes.is_some() { a.volumes = .None; return }
     if a.navigating || (a.busy && !a.reading) { return }
     match msg {
-        .Rescan => a.jobs.push(.Navigate { path: a.disk.root.clone(), mount: .None })
+        .Rescan => {
+            // This Mac measures capacity on / but scans the data volume.
+            let path = if std.os.target_os() == 1 && a.whole { "/" } else { a.disk.root.clone() }
+            a.jobs.push(.Navigate { path: move path, mount: .None })
+        }
         .ScanHere => {
             if std.os.target_os() != 2 || a.busy || a.focus == 0 || a.flow.open { return }
             a.jobs.push(.Navigate { path: a.disk.path(a.focus), mount: .None })
