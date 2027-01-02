@@ -2196,3 +2196,41 @@ test "update failures never authorize quit" {
         }
     }
 }
+
+test "the age filter names the match that went unchanged for longest" {
+    let a = with_item(.Node)
+    a.disk.items[0].touched = 86400 * 100
+    a.disk.now = 86400 * 800
+    a.resize(1000.0, 700.0)
+    assert a.eldest == NONE
+    a.act(.Age(4))
+    assert a.eldest == a.disk.items[0].node && a.picked.is_none() && a.jobs.is_empty()
+    a.disk.items[0].touched = 0
+    a.act(.Age(3))
+    assert a.eldest == NONE
+    a.disk.items[0].touched = 86400 * 100
+    a.act(.Age(4))
+    a.act(.Trees(true))
+    assert a.eldest == NONE
+    a.act(.ResetFilters)
+    assert a.eldest == NONE
+}
+
+test "the oldest of several matches wins, and removing it names the next" {
+    let d = Disk.new("/x", 0)
+    d.now = 86400 * 3000
+    d.merge(one(0, 3, 0))
+    let touched: [u32; 3] = [86400 * 900, 86400 * 100, 86400 * 500]
+    for i: u32 in 1..4 {
+        d.merge(one(i, NONE, 5_000_000))
+        d.nodes[i.to_u64()].role = BLOAT
+        d.items.push(Item { node: i, kind: .Node, touched: touched[(i - 1).to_u64()] })
+        d.owner.insert(i, i - 1)
+    }
+    let a = App { place: "/x", disk: move d }
+    a.act(.Age(4))
+    assert a.results.len() == 3 && a.eldest == 2
+    a.disk.items[1].gone = true
+    a.refilter()
+    assert a.results.len() == 2 && a.eldest == 3
+}

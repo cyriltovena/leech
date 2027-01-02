@@ -301,6 +301,10 @@ priv fn label(a: App, mut v: ui.View<Msg>, c: Cell, r: ui.Rect, alpha: f32) {
             let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(r.x + inset, y, room, 20.0), color: ink(BONE, alpha), font: name })
             let _ = v.paint_text(sub, ui.PaintText { at: ui.Rect.new(r.x + inset, y + 20.0, room, 18.0), color: ink(BONE, alpha * 0.80), font: meta })
             let _ = v.paint_text(size_text(c.bytes), ui.PaintText { at: ui.Rect.new(r.x + inset, y + 39.0, room, 46.0), color: ink(BONE, alpha), font: number })
+            let end = v.measure_text(sub, meta) + 7.0
+            if c.node == a.eldest && item.age_days(a.disk.now) >= 365 && end + 16.0 < room {
+                vulture(mut v, ui.Rect.new(r.x + inset + end, y + 18.5, 16.0, 16.0), ink(BONE, alpha * 0.80))
+            }
             return
         }
     }
@@ -356,6 +360,12 @@ priv fn foot(a: App, mut v: ui.View<Msg>, w: f32) {
         if a.filters.trees { left = "Worktree sizes include source files. Review each one." }
         else if a.matches_only { left = "Area shows matching folder sizes" }
         else if a.filters.active() { left = "Red shows matches in the full folder" }
+        if a.eldest != NONE {
+            if a.disk.item_at(a.eldest) is .Some(ix) {
+                let it = a.disk.items[ix]
+                left = "Longest unchanged: ${title(a.disk, it)}   ·   ${age_text(it.age_days(a.disk.now))}"
+            }
+        }
         if a.mouse is .Some(at) {
             if a.target(at.0, at.1) is .Some(i) {
                 let node = a.cells[i].node

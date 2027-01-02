@@ -1,0 +1,44 @@
+/// A small mark for the match that went unchanged for longest.
+namespace leech
+
+/// A perched vulture in a box of 24 points: head, breast and wing. Each part is the space between two
+/// cubic curves that share their ends: the start, two controls for each curve, and the end.
+priv const PARTS: [[(f32, f32); 6]; 3] = [
+    [(1.5, 11.2), (-2.5, 6.8), (11.6, 0.1), (2.4, 7.0), (6.9, 12.1), (7.8, 12.5)]
+    [(11.0, 6.6), (11.3, 11.0), (11.8, 15.7), (7.3, 11.5), (9.6, 18.7), (16.4, 19.7)]
+    [(12.7, 5.3), (21.0, -3.0), (20.5, 14.1), (12.1, 14.1), (18.2, 20.4), (23.3, 21.1)]
+]
+priv const STEPS: u64 = 12
+
+priv fn cubic(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), t: f32) -> (f32, f32) {
+    let s = 1.0 - t
+    let (i, j, k, l) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t)
+    (a.0 * i + b.0 * j + c.0 * k + d.0 * l, a.1 * i + b.1 * j + c.1 * k + d.1 * l)
+}
+
+priv fn piece(at: ui.Rect, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: ui.Color, inner: u32) -> ui.engine.TriInst {
+    let k = at.w / 24.0
+    ui.engine.tri_solid(at.x + a.0 * k, at.y + a.1 * k, at.x + b.0 * k, at.y + b.1 * k, at.x + c.0 * k, at.y + c.1 * k, color, 1.0, ui.engine.NO_CLIP, inner)
+}
+
+fn vulture(mut v: ui.View<Msg>, at: ui.Rect, color: ui.Color) {
+    let k = at.w / 24.0
+    for x in [12.0f32, 15.3] { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x + x * k, at.y + 19.9 * k, 1.2 * k, 3.1 * k), fill: color }) }
+    let tris: Vec<ui.engine.TriInst> = []
+    for p in PARTS {
+        let a = p[0]
+        let b = p[0]
+        for i in 1..STEPS + 1 {
+            let t = i.to_f32() / STEPS.to_f32()
+            let c = cubic(p[0], p[1], p[2], p[5], t)
+            let d = cubic(p[0], p[3], p[4], p[5], t)
+            // Only the outline is smoothed. A smoothed seam would show through a translucent color.
+            tris.push(piece(at, a, b, c, color, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC))
+            tris.push(piece(at, b, d, c, color, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA))
+            a = c
+            b = d
+        }
+    }
+    // Stay on the node of the map. A child here would end the labels that follow.
+    v.tris(tris.view_of())
+}
