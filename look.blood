@@ -89,6 +89,9 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// True on the part of the title bar that holds no control.
+fn title_bar(scene: ui.Scene<Msg>, x: f32, y: f32) -> bool { y < TOP_H - 48.0 && scene.pick(.Control, x, y).is_none() }
+
 priv fn control(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
     v.style(ui.Style {
         font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, radius: 6.0, pad: ui.Insets.xy(2.0, 4.0)

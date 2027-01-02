@@ -19,6 +19,8 @@ extern service Skin {
     @target(os: "macos") fn clear_summary() = "leech_clear_summary"
     @target(os: "macos") fn set_dock_icon() = "leech_set_dock_icon"
     @target(os: "macos") fn context_menu(kind: u32, can_trash: u32) -> u32 = "leech_context_menu"
+    @target(os: "macos") fn title_click(host: u64, @ptr mut at: [f32]) -> bool = "leech_title_click"
+    @target(os: "macos") fn title_answer(host: u64, empty: bool) = "leech_title_answer"
     /// Returns `slot`, or 0 when the shader does not compile.
     @target(os: "macos") fn register(host: u64, slot: u32, source: [u8], entry: [u8]) -> u32 = "blood_mac_register_material";
     /// Present only when tools/windows.ps1 patches the UI library. See packaging/material_windows.c.

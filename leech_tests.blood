@@ -1826,6 +1826,23 @@ test "one click selects a folder and a second rapid click enters it" {
 }
 
 @tag("macos")
+test "only the empty part of the title bar takes a double-click" {
+    if std.os.target_os() != 1 { return }
+    provide { ui.WindowHost } {
+        let a = project_folders()
+        a.flow.enabled = true
+        a.resize(1280.0, 800.0)
+        let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+        // Beside the path and above a button, then the path, the Flat button, the search field and the map.
+        for (x, y, empty) in [(500.0f32, 22.0f32, true), (770.0, 6.0, true), (250.0, 22.0, false), (770.0, 22.0, false), (200.0, 72.0, false), (200.0, 300.0, false)] {
+            assert title_bar(scene, x, y) == empty
+        }
+    }
+}
+
+@tag("macos")
 test "manual folder review uses exact paths, disjoint selections, Delete and explicit confirmation" {
     if std.os.target_os() != 1 { return }
     provide { ui.WindowHost, std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
