@@ -6,6 +6,8 @@ namespace leech
 priv const BIG_FILE: u64 = 1_000_000
 /// More threads than this wait for each other in the file system instead of reading.
 priv const MAX_WORKERS: u64 = 8
+/// Windows review workers can share a single walk to the same cache root.
+priv const WIN_REVIEW_WORKERS: u64 = 12
 priv const CHUNK: u64 = 256 * 1024
 /// The contents are in the cloud. To list the folder would download it.
 priv const DATALESS: u32 = 0x4000_0000
@@ -32,6 +34,7 @@ priv const OPTIONS: u64 = 0x21
 
 /// Lists a folder with sizes and times, hundreds of entries per call.
 pub shareable extern service Folder {
+    @target(os: "windows") priv fn recycle(@ptr path: [u16], volume: u64, low: u64, high: u64) -> i32 = "leech_recycle_cache"
     @target(os: "windows") priv fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
     @target(os: "windows") priv fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
     @target(os: "windows") priv fn file_time(handle: u64, mut created: u64, access: u64, write: u64) -> i32 = "GetFileTime"
@@ -146,11 +149,27 @@ priv struct Work {
 /// once, so only the first one found counts.
 @derive(Copy) priv struct Link { shared: u64, id: u32, bytes: u64 }
 
-pub struct Batch { cargo_targets: Vec<(u32,str)> = [], listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>, names: std.bytes.Bytes, file_ids: Vec<(u32, EntryId)> = [] }
+pub struct Batch {
+    cargo_targets: Vec<(u32,str)> = [], listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>, names: std.bytes.Bytes
+    file_ids: Vec<(u32, EntryId)> = []
+    win_files: Vec<(u32, Vec<WinFile>)> = []
+}
 
 fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.bytes.Bytes.new() } }
 
-priv struct WinCheck { before: u64 = 0, folder: str = "", id: Option<std.sys.FileId> = .None }
+priv struct WinCheck {
+    before: u64 = 0, folder: str = "", id: Option<std.sys.FileId> = .None
+    dir: Option<std.sync.Shared<std.os.DirFd>> = .None
+}
+
+fn win_release_dir(move dir: std.sync.Shared<std.os.DirFd>) needs { std.os.Libc } {
+    (move dir).release_with(|move fd: std.os.DirFd| -> () { std.os.DirFd.close_quiet(move fd) })
+}
+
+fn WinCheck.close(move check: WinCheck) needs { std.os.Libc } {
+    let WinCheck { dir, .. } = move check
+    if move dir is .Some(h) { win_release_dir(move h) }
+}
 
 pub struct Scan {
     priv todo: std.sync.Channel<Work>
@@ -162,6 +181,7 @@ pub struct Scan {
     priv stop: std.sync.Atomic<bool>
     /// Only explicit review collects cache identities.
     priv win_review: bool = false
+    priv win_revalidating: bool = false
     priv win_requests: std.sync.Atomic<u64>
     priv win_last: std.sync.Atomic<u64>
     priv win_check: std.sync.Mutex<WinCheck>
@@ -177,9 +197,9 @@ pub fn Scan.new() -> Scan {
     }
 }
 
-pub fn Scan.close(move s: Scan) {
+pub fn Scan.close(move s: Scan) needs { std.os.Libc } {
     let Scan { todo, found, win_check, .. } = move s
-    let _ = std.sync.Mutex.into_inner(move win_check)
+    WinCheck.close(std.sync.Mutex.into_inner(move win_check))
     (move todo).release()
     (move found).release()
 }
@@ -212,8 +232,12 @@ pub fn Scan.run(s: Scan, root: str) needs { std.tasks.Tasks, std.os.Libc, Folder
     let path = std.bytes.Bytes.with_capacity(actual.len())
     path.push_str(actual)
     let _ = s.todo.send(Work { id: 0, path, cleanup })
-    let n = std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS)
+    let n = std.num.clamp(std.os.cpu_count(), 2, if s.win_review { WIN_REVIEW_WORKERS } else { MAX_WORKERS })
     std.tasks.parallel_for(n, |_: u64| -> () { list_all(s) })
+    // The UI can keep the scan alive until the next rescan.
+    if s.win_review {
+        s.win_check.with(|mut last: WinCheck| -> () { WinCheck.close(std.mem.replace(mut last, WinCheck {})) })
+    }
     s.found.close()
 }
 
@@ -278,6 +302,8 @@ priv fn list_all(s: Scan) needs { std.os.Libc, Folder } {
     let out = Batch.new()
     let sent = std.perf.now_ns()
     loop {
+        // Keep the batch open while more work is already queued.
+        if mine.is_empty() && s.todo.try_recv() is .Ok(got) { mine.push(move got) }
         if mine.is_empty() {
             // Nobody may wait for this batch while this worker sleeps.
             s.send(mut out)
@@ -297,6 +323,8 @@ priv fn list_all(s: Scan) needs { std.os.Libc, Folder } {
         if s.open.fetch_sub(1, .AcqRel) == 1 { s.send(mut out); s.todo.close() }
         // Give the older half away, which has the larger subtrees, when somebody has nothing to do.
         if mine.len() > 1 && s.idle.load(.Acquire) > 0 {
+            // Publish parents first so the merger needn't retry their children on every batch.
+            s.send(mut out)
             let half = mine.len() / 2
             let given: u64 = 0
             let keep: Vec<Work> = []

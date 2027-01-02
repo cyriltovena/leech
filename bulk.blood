@@ -19,9 +19,9 @@ fn Disk.trash_job(d: Disk, node: u32) -> Job {
 }
 
 fn Disk.can_trash(d: Disk, node: u32) -> bool {
-    if std.os.target_os() == 2 { return false }
     let .Some(ix) = d.item_at(node) else { return false }
     let it = d.items[ix]
+    if std.os.target_os() == 2 && (!it.windows_eligible || it.configured || d.win_files.get_view(node).is_none()) { return false }
     let folder = d.nodes[node.to_u64()]
     node != 0 && it.matched && !it.inspect_only && it.kind.drains() && !folder.contains_managed &&
         folder.role != MANAGED_DATA && !folder.incomplete && folder.dir && d.bloat(node) > 0
@@ -104,9 +104,10 @@ fn App.can_review(a: App) -> bool {
 fn App.review_selection(mut a: App) {
     if !a.can_review() { return }
     if a.picked is .Some(n) {
-        a.bulk = Bulk { manual: true, nodes: [n] }
+        a.bulk = Bulk { manual: std.os.target_os() != 2, nodes: [n] }
         a.picked = .None
     }
+    if std.os.target_os() == 2 && a.flow.open { a.review = true }
     a.armed = false
     a.bulk.review = true
 }
@@ -148,12 +149,20 @@ fn App.move_selection(mut a: App) {
     a.bulk.pending = a.bulk.nodes.len()
     a.bulk.failed = 0
     a.bulk.moved = 0
-    for node in a.bulk.nodes { a.jobs.push(a.disk.trash_job(node)) }
+    for node in a.bulk.nodes {
+        if std.os.target_os() == 2 {
+            a.jobs.push(.Recycle { node, review: a.disk.windows_review(node) })
+        } else { a.jobs.push(a.disk.trash_job(node)) }
+    }
 }
 
 /// The worker sends one result per item. Leave failures on disk and update the
 /// map once, after all replies arrive, including when only some moves succeed.
 fn App.move_done(mut a: App, node: u32, problem: str) {
+    if std.os.target_os() == 2 {
+        let status = if problem == "" { "Recycled" } else { problem.clone() }
+        a.recycle_results.push((std.text.replace(a.disk.path(node), "/", "\\"), move status))
+    }
     if problem == "" {
         a.bulk.moved += a.disk.bytes(node)
         a.disk.remove(node)
@@ -165,7 +174,8 @@ fn App.move_done(mut a: App, node: u32, problem: str) {
     let failed = a.bulk.failed
     let manual = a.selecting_items()
     a.bulk = Bulk {}
-    a.note = if failed == 0 { "${size_text(bytes)} moved to Trash." } else { "${size_text(bytes)} moved · $failed failed." }
+    a.note = if std.os.target_os() == 2 { "" } else if failed == 0 { "${size_text(bytes)} moved to Trash." }
+        else { "${size_text(bytes)} moved · $failed failed." }
     a.after_trash(bytes)
     // Remove child tiles immediately when a whole personal folder disappears.
     if manual && bytes > 0 && a.ebb > 0.0 { a.ebb = 0.0; a.lay_out(true) }

@@ -149,11 +149,17 @@ Choose **This PC** to see drives, **Folder…** (`Ctrl+O`) to start at the curre
 
 **Rescan** (`Ctrl+R`) scans the entire map again and refreshes the scan time and free space. In **Flat**, open a subfolder and press `Ctrl+Shift+R` to scan only that folder and its contents. It becomes the new map root. Use **Folder…** to reopen a parent. If the folder or drive is unavailable, Leech keeps the current map.
 
-The Windows preview includes the live map, the 3D view, search, filters, worktree inspection and **Show in File Explorer**. Leech skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. Review files in Explorer. Leech does not delete files on Windows. The map compiles its shaders with the `d3dcompiler_47.dll` that ships with Windows. If that fails, Leech draws flat tiles or hides the 3D control.
+The Windows preview includes the live map, the 3D view, search, filters, worktree inspection and **Show in File Explorer**. Leech skips reparse points and offline placeholders. The sizes are logical file lengths, so sparse files and hard links can inflate totals. The map compiles its shaders with the `d3dcompiler_47.dll` that ships with Windows. If that fails, Leech draws flat tiles or hides the 3D control.
+
+On a fixed local NTFS drive, select eligible cache folders in **Cleanup** and choose **Review**. Check every path before choosing **Move to Recycle Bin**. Pause builds or other tools that modify these folders. Scan roots, individual files, worktrees, incomplete caches and configured Cargo targets remain inspection-only.
+
+![Windows confirmation showing the full paths of two selected cache folders](docs/windows-recycle.png)
+
+Leech reports each folder separately. Only confirmed moves leave the map. To undo a move, open the Windows Recycle Bin and choose **Restore**. For an unconfirmed result, check the original path and the Recycle Bin before rescanning. Leech never empties the bin or falls back to permanent deletion.
 
 Use **Copy Path** (`Ctrl+Shift+C`) to copy the full path of the item in the inspector. From the 3D file list, choose **Inspect selected file** first. With the inspector closed, the shortcut copies the current folder’s path.
 
-On fixed local drives, Leech checks that `CACHEDIR.TAG` is a regular file starting with the exact 43-byte signature. Ordinary scans do not collect NTFS cache identities. A tag never authorizes cleanup. Incomplete caches and caches containing Git checkouts, linked worktrees or bare repositories are excluded.
+On fixed local drives, Leech checks that `CACHEDIR.TAG` is a regular file starting with the exact 43-byte signature. A tag alone never authorizes cleanup. Leech excludes incomplete caches and caches containing Git checkouts, linked worktrees or bare repositories.
 
 For an unprotected, tagged cache already in the scan, a local Cargo project’s `build.target-dir` can identify a direct child of the project or its parent as a Rust build. Names must match exactly. The directory may be shared. Leech does not follow the configured path or infer past environment or command-line overrides.
 
@@ -276,7 +282,9 @@ blood lint
 
 Run `./leech "$HOME" --time` to print scan statistics without opening a window. The optional `--render` mode writes raw BGRA frames to standard output. Use sample folders for recordings because paths and file names are visible.
 
-On Windows, `Leech.exe "D:\Projects" --time --recheck` collects cache identities during the timed scan and rechecks eligible caches after timing ends. Plain `--time` skips both steps. The second pass verifies each cache root’s path and NTFS identity, then compares Git markers and the scanned inventory. Configured Cargo targets stay unverified because their configuration can live outside the cache. Replacing a subfolder with an identical inventory, changing small files without affecting their totals or changing a marker after its check can go undetected. This check never moves files.
+On Windows, `Leech.exe "D:\Projects" --time --recheck` records directory identities and file metadata during the timed scan. After timing ends, Leech rechecks each eligible cache and its subfolders against their paths, NTFS identities, modification times and Git markers. It compares each file’s name, size, creation time and last write time, including small files grouped together on the map. This costs extra memory and time. Plain `--time` skips both steps.
+
+The interactive Windows scan records the same metadata. After confirmation, Leech rechecks each subtree and keeps the folder handle open while calling `ITransferSource::RecycleItem`. It checks the returned folder against the original volume and 128-bit file ID. The Shell accepts a path-based item, so verification and transfer are not atomic. Changes that preserve file metadata or occur after a check can go undetected. The command-line recheck never moves files.
 
 [MIT license](LICENSE)
 

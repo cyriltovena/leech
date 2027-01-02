@@ -34,7 +34,7 @@ priv const MANAGED_DATA: u8 = 5
 /// One folder worth inspecting. Some require the owning tool for cleanup.
 @derive(Copy) pub struct Item {
     identity: EntryId = EntryId {}
-    /// Evidence from a completed scan only. Windows cleanup remains disabled.
+    /// Evidence from a completed scan. Revalidate each confirmed cache on the worker.
     windows_eligible: bool = false
     node: u32
     kind: Kind
@@ -64,6 +64,7 @@ pub struct Disk {
     /// Keep identities outside the compact node array.
     folder_ids: std.Map<u32, EntryId> = std.Map.new()
     file_ids: std.Map<u32, EntryId> = std.Map.new()
+    win_files: std.Map<u32, Vec<WinFile>> = std.Map.new()
     cargo_targets: Vec<(u32,str)> = []
     cache_tags: std.Set<u32> = std.Set.new()
     counted: std.Set<u64> = std.Set.new()
@@ -84,6 +85,7 @@ pub fn Disk.new(root: str, now: u32) -> Disk {
 
 /// Adds one batch to the tree and to every total above it.
 pub fn Disk.merge(mut d: Disk, move b: Batch) {
+    for (node, files) in move std.mem.replace(mut b.win_files, []) { d.win_files.insert(node, move files) }
     for (node, identity) in b.file_ids { d.file_ids.insert(node, identity) }
     for (project, path) in b.cargo_targets { d.cargo_targets.push((project, path.clone())) }
     d.late.push(move b)
@@ -144,7 +146,8 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
     if l.cache_tag && role == BLOAT && d.items[d.items.len() - 1].kind == .Caches { let _ = d.cache_tags.insert(l.id) }
     d.nodes[i].files = l.files
     d.nodes[i].protected = d.nodes[i].protected || l.protected || role != PROJECT || (d.nodes[i].marks & GIT) != 0
-    if std.os.target_os() == 1 && i != 0 && !d.nodes[i].protected && l.identity.ino != 0 {
+    if std.os.target_os() == 1 && i != 0 && !d.nodes[i].protected && l.identity.ino != 0 ||
+        std.os.target_os() == 2 && role == INSIDE && l.identity.device != 0 {
         d.folder_ids.insert(l.id, l.identity)
     }
     let inside = role == BLOAT || role == INSIDE

@@ -132,7 +132,7 @@ fn personal_path(path: str, home: str) -> bool needs { std.os.Libc } {
 }
 
 /// Runs the slow desktop tools away from the window's thread.
-fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: str, closing: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, Folder, Volume } {
+fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: str, closing: std.sync.Atomic<bool>) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, Folder, Volume } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         match move job {
@@ -149,6 +149,11 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: 
             .Check { node, path, online } => {
                 let review = review_tree(usual_path(path), online)
                 let _ = results.try_send(.Checked { node, review })
+            }
+            .Recycle { node, review } => {
+                let problem = if closing.load(.Acquire) { "Cancelled" }
+                    else { match move review { .Some(cache) => recycle_windows_cache(move cache, closing), .None => "Changed" } }
+                let _ = results.try_send(.Trashed { node, problem })
             }
             .Trash { node, path, identity, target } => {
                 let name = usual_path(path)
@@ -211,7 +216,7 @@ priv fn time_scan(root: str, now: u32, report: ScanReport) -> u8 needs { std.sys
     let start = std.perf.now_ns()
     scope {
         let reader = fork { scan.run(root) }
-        while scan.merge_into(mut d, 1_000_000_000) { let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => break } }
+        while scan.next() is .Some(b) { d.merge(move b) }
         reader.join_ok()
     }
     let read = std.perf.now_ns()
@@ -285,6 +290,7 @@ fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<
 /// One scan and the time until the next one. True when the user asks for another.
 fn session(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> bool needs { std.sys.Env, std.sys.Fs, ui.WindowHost, transfusion.Native, Skin, std.tasks.Tasks, std.os.Libc, Folder } {
     let scan = Scan.new()
+    scan.win_review = std.os.target_os() == 2
     scan.linux_environment()
     defer (move scan).close()
     let root = app.disk.root.clone()
@@ -345,13 +351,13 @@ fn turn(mut app: App, mut updates: UpdateFlow, mut sh: ui.Window, mut scene: ui.
             scene.invalidate()
         }
         let again = false
-        for j in std.mem.replace(mut app.jobs, []) {
+        for j in move std.mem.replace(mut app.jobs, []) {
             if j is .Scan { again = true }
             else if std.os.target_os() == 2 && j is .Browse { path } {
                 // The native dialog belongs to this window. Validate the result on the worker.
                 app.pick_windows(sh.core.host_handle(), path, jobs)
                 scene.invalidate()
-            } else { let _ = jobs.try_send(j.clone()) }
+            } else { let _ = jobs.try_send(move j) }
         }
         if again { return .Rescan }
         // Merges for at most a third of a frame, so the map stays smooth while the disk pours in.
