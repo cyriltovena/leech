@@ -9,6 +9,10 @@ priv const MAX_WORKERS: u64 = 8
 priv const CHUNK: u64 = 256 * 1024
 /// The contents are in the cloud. To list the folder would download it.
 priv const DATALESS: u32 = 0x4000_0000
+/// APFS extended flag: file may share blocks with another cloned file.
+priv const EF_MAY_SHARE_BLOCKS: u64 = 0x1
+/// macOS file flag: transparent HFS/APFS compression (payload may live outside the data fork).
+priv const UF_COMPRESSED: u32 = 0x20
 /// Linux `statx` marks the root of a mount, even one on the same device.
 priv const MOUNT_ROOT: u64 = 0x2000
 
@@ -23,8 +27,8 @@ priv const MOUNT_ROOT: u64 = 0x2000
     dir: u32 = 0x4
     /// Link count and allocated size.
     file: u32 = 0x5
-    /// Clone ID and the number of clones.
-    more: u32 = 0x1100
+    /// Clone ID, extended flags and the number of full clones.
+    more: u32 = 0x1300
 }
 
 /// Do not follow links, and allow the attributes in `Want.more`.
@@ -46,6 +50,8 @@ pub shareable extern service Folder {
     @target(os: "windows") priv fn close_find(handle: u64) -> i32 = "FindClose"
     @target(os: "windows") priv fn last_error() -> u32 = "GetLastError"
     @target(os: "macos") priv fn read_some(fd: i32, mut want: Want, mut out: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
+    @target(os: "macos") priv fn private_size(fd: i32) -> i64 = "leech_private_size"
+    @target(os: "macos") priv fn next_extents(fd: i32, file_size: i64, mut offset: i64, @ptr mut out: [u64], max_pairs: u32) -> i32 = "leech_next_extents"
 }
 
 /// One entry of a folder. Its name is `raw[name_at..name_end]`.
@@ -63,6 +69,7 @@ priv struct Entry {
     ino: u64 = 0
     links: u32 = 1
     clone_id: u64 = 0
+    ext_flags: u64 = 0
     clones: u32 = 0
     bytes: u64 = 0
     modified: u32 = 0
@@ -102,6 +109,7 @@ priv fn entry_at(raw: [u8], at: u64) -> Entry {
     if (file & 0x1) != 0 { e.links = std.bytes.load_u32_le(raw, q); q += 4 }
     if (file & 0x4) != 0 { e.bytes = std.num.max(std.bytes.load_u64_le(raw, q).to_i64(), 0).to_u64(); q += 8 }
     if (more & 0x100) != 0 { e.clone_id = std.bytes.load_u64_le(raw, q); q += 8 }
+    if (more & 0x200) != 0 { e.ext_flags = std.bytes.load_u64_le(raw, q); q += 8 }
     if (more & 0x1000) != 0 { e.clones = std.bytes.load_u32_le(raw, q) }
     e
 }
@@ -132,6 +140,8 @@ priv struct Work {
     kids_end: u32 = 0
     links_at: u32
     links_end: u32 = 0
+    extents_at: u32 = 0
+    extents_end: u32 = 0
     protected: bool = false
     denied: bool = false
     skipped: bool = false
@@ -146,7 +156,17 @@ priv struct Work {
 /// once, so only the first one found counts.
 @derive(Copy) priv struct Link { shared: u64, id: u32, bytes: u64 }
 
-pub struct Batch { cargo_targets: Vec<(u32,str)> = [], listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>, names: std.bytes.Bytes, file_ids: Vec<(u32, EntryId)> = [] }
+/// One block-aligned physical byte span `[start, end)` on a device.
+@derive(Copy) priv struct Extent { start: u64, end: u64 }
+
+/// A file whose physical spans live in `Batch.extents[at..end]`.
+@derive(Copy) priv struct SharedExtents { id: u32, device: u64, shared: u64, at: u32, end: u32 }
+
+pub struct Batch {
+    cargo_targets: Vec<(u32,str)> = [], listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>
+    extent_files: Vec<SharedExtents> = [], extents: Vec<Extent> = []
+    names: std.bytes.Bytes, file_ids: Vec<(u32, EntryId)> = []
+}
 
 fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.bytes.Bytes.new() } }
 
@@ -165,6 +185,7 @@ pub struct Scan {
     priv win_requests: std.sync.Atomic<u64>
     priv win_last: std.sync.Atomic<u64>
     priv win_check: std.sync.Mutex<WinCheck>
+    priv mapped_clones: std.sync.Mutex<std.Set<u64>>
     priv linux_roots: Vec<str> = []
 }
 
@@ -174,12 +195,14 @@ pub fn Scan.new() -> Scan {
         open: std.sync.Atomic.new(0u64), next_id: std.sync.Atomic.new(1u32)
         idle: std.sync.Atomic.new(0u32), stop: std.sync.Atomic.new(false)
         win_requests: std.sync.Atomic.new(0u64), win_last: std.sync.Atomic.new(0u64), win_check: std.sync.Mutex.new(WinCheck {})
+        mapped_clones: std.sync.Mutex.new(std.Set.new())
     }
 }
 
 pub fn Scan.close(move s: Scan) {
-    let Scan { todo, found, win_check, .. } = move s
+    let Scan { todo, found, win_check, mapped_clones, .. } = move s
     let _ = std.sync.Mutex.into_inner(move win_check)
+    let _ = std.sync.Mutex.into_inner(move mapped_clones)
     (move todo).release()
     (move found).release()
 }
@@ -315,7 +338,10 @@ priv fn Scan.send(s: Scan, mut out: Batch) {
 
 /// Lists one folder into `out` and puts its subfolders on `mine`.
 fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
-    let me = Listed { id: job.id, cleanup: job.cleanup, identity: job.identity, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
+    let me = Listed {
+        id: job.id, cleanup: job.cleanup, identity: job.identity, loose: 0, files: 0, newest: 0, marks: 0
+        kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32(), extents_at: out.extent_files.len().to_u32()
+    }
     if std.os.target_os() == 2 {
         s.list_windows(job, mut buf, mut me, mut mine, mut out)
     } else {
@@ -323,6 +349,7 @@ fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, 
     }
     me.kids_end = out.kids.len().to_u32()
     me.links_end = out.links.len().to_u32()
+    me.extents_end = out.extent_files.len().to_u32()
     out.listed.push(me)
 }
 
@@ -352,7 +379,7 @@ priv fn Scan.list_unix(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Lis
     } catch { std.os.Errno { .. } => me.denied = true }
 }
 
-priv fn Scan.list_linux(s: Scan, job: Work, dir: std.os.DirFd, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch, mut me: Listed) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn Scan.list_linux(s: Scan, job: Work, dir: std.os.DirFd, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch, mut me: Listed) needs { std.os.Libc, Folder } fails { std.os.Errno } {
     let dev = std.sys.stat_dev(dir.borrow().fstat()?)
     let cur = std.os.DirCursor.new()
     while !s.stop.load(.Acquire) {
@@ -403,7 +430,63 @@ priv fn linux_entry(dir: std.os.DirFd, dev: u64, buf: std.bytes.Bytes, raw: std.
 
 priv fn seconds(time: i64) -> u32 { std.num.clamp(time, 0, 0xFFFF_FFFF).to_u32() }
 
-priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u8], mut mine: Vec<Work>, mut out: Batch, mut me: Listed) needs { std.os.Libc } {
+@derive(Copy, Eq) priv enum CloneRead {
+    Unshared,
+    Mapped { at: u32, end: u32 },
+    Skipped,
+    Fallback,
+}
+
+priv fn Scan.has_mapped_clone(s: Scan, clone_id: u64) -> bool {
+    s.mapped_clones.with(|mut seen| seen.contains(clone_id))
+}
+
+priv fn Scan.mark_mapped_clone(s: Scan, clone_id: u64) {
+    let _ = s.mapped_clones.with(|mut seen| seen.insert(clone_id))
+}
+
+/// Maps physical block spans of a macOS file that may share APFS blocks with clones.
+priv fn read_file_extents(dir: std.os.DirFd, name: [u8], e: Entry, check_private: bool, mut out: Batch) -> CloneRead needs { std.os.Libc, Folder } {
+    if std.os.target_os() != 1 { return .Fallback }
+    try {
+        let file = dir.open_at_bytes(name, marker_flags(), 0)?
+        defer std.os.close_quiet(move file)
+        let st = file.fstat()?
+        if std.sys.stat_dev(st) != e.device || std.sys.stat_ino(st) != e.ino ||
+            (std.sys.stat_mode(st) & 0xF000) != 0x8000 ||
+            (std.sys.stat_flags(st) & (DATALESS | UF_COMPRESSED)) != 0 { return .Fallback }
+        let size = std.sys.stat_size(st)
+        if size <= 0 { return .Fallback }
+        let fd = file.borrow().raw_fd()
+        if check_private {
+            let priv_bytes = Folder.private_size(fd)
+            if priv_bytes >= 0 && priv_bytes.to_u64() >= e.bytes {
+                return if e.links == 1 { .Unshared } else { .Fallback }
+            }
+        }
+        let at = out.extents.len().to_u32()
+        let off: i64 = 0
+        let pairs = [0u64; 512]
+        while off < size {
+            let n = Folder.next_extents(fd, size, mut off, mut pairs, 256)
+            if n < 0 {
+                while out.extents.len() > at.to_u64() { let _ = try { out.extents.pop()? } catch { NotFound {} => break } }
+                return .Fallback
+            }
+            if n == 0 { break }
+            for i in 0..n.to_u64() {
+                let start = pairs[i * 2]
+                let end = pairs[i * 2 + 1]
+                if end > start { out.extents.push(Extent { start, end }) }
+            }
+        }
+        let end = out.extents.len().to_u32()
+        if end == at { return .Fallback }
+        .Mapped { at, end }
+    } catch { std.os.Errno { .. } => .Fallback }
+}
+
+priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u8], mut mine: Vec<Work>, mut out: Batch, mut me: Listed) needs { std.os.Libc, Folder } {
     // Small files do not get nodes. Their parent must still remember unsafe entries.
     if std.os.target_os() == 1 && ((!e.dir && (!e.regular || e.links != 1 || e.clones > 1)) ||
         (name[0] == '.' && !same(name, ".DS_Store")) || e.device == 0 || e.ino == 0) { me.protected = true }
@@ -432,7 +515,27 @@ priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u
     }
     me.files += 1
     me.newest = std.num.max(me.newest, e.modified)
-    let shared = e.links > 1 || e.clones > 1
+    // Pure single-block clones (<= 4 KiB) cannot share partial extents; dedup them via clone_id without opening.
+    let mac_clone = std.os.target_os() == 1 && e.regular && e.bytes > 0 &&
+        (e.ext_flags & EF_MAY_SHARE_BLOCKS) != 0 && !skip_entry(e) && (e.flags & UF_COMPRESSED) == 0 &&
+        (e.clones <= 1 || e.bytes > 4096)
+    let clone_read = if mac_clone {
+        if e.clones > 1 && s.has_mapped_clone(e.clone_id) {
+            CloneRead.Skipped
+        } else {
+            let res = read_file_extents(dir, name, e, e.clones <= 1, mut out)
+            if e.clones > 1 && res is .Mapped { .. } { s.mark_mapped_clone(e.clone_id) }
+            res
+        }
+    } else {
+        CloneRead.Fallback
+    }
+    let shared = match clone_read {
+        .Unshared => false
+        .Mapped { .. } | .Skipped => true
+        .Fallback => e.links > 1 || e.clones > 1
+    }
+    if std.os.target_os() == 1 && shared { me.protected = true }
     let id = job.id
     if e.bytes >= BIG_FILE {
         id = s.next_id.fetch_add(1, .Relaxed)
@@ -441,9 +544,18 @@ priv fn Scan.add_entry(s: Scan, job: Work, dir: std.os.DirFd, e: Entry, name: [u
             out.file_ids.push((id, EntryId { device: e.device, ino: e.ino, seconds: e.modified, nanos: e.nanos }))
         }
     } else if !shared { me.loose += e.bytes }
-    // On APFS, inodes and clone IDs come from the same counter of the volume. A file's first
-    // clone ID is its inode, so the two never name different files.
-    if shared && e.bytes > 0 { out.links.push(Link { shared: if e.clones > 1 { e.clone_id } else { e.ino }, id, bytes: e.bytes }) }
+    match clone_read {
+        .Mapped { at, end } => {
+            let key = if e.clones > 1 { e.clone_id } else if e.links > 1 { e.ino } else { 0 }
+            out.extent_files.push(SharedExtents { id, device: e.device, shared: key, at, end })
+        }
+        .Fallback => {
+            // On APFS, inodes and clone IDs come from the same counter of the volume. A file's first
+            // clone ID is its inode, so the two never name different files.
+            if shared && e.bytes > 0 { out.links.push(Link { shared: if e.clones > 1 { e.clone_id } else { e.ino }, id, bytes: e.bytes }) }
+        }
+        .Unshared | .Skipped => {}
+    }
 }
 
 fn Batch.add_kid(mut b: Batch, id: u32, name: [u8], dir: bool, bytes: u64, newest: u32) {

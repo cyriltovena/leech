@@ -1,0 +1,112 @@
+/// Tracks physical byte ranges already counted per device so partial APFS clones count shared blocks once.
+namespace leech
+
+@derive(Copy) priv struct SpanNode {
+    start: u64
+    end: u64
+    prio: u64
+    left: u32 = NONE
+    right: u32 = NONE
+}
+
+/// Deterministic split/join treap of disjoint, non-adjacent half-open intervals `[start, end)` per device.
+pub struct ExtentSet {
+    roots: std.Map<u64, u32> = std.Map.new()
+    nodes: Vec<SpanNode> = []
+    free: Vec<u32> = []
+}
+
+pub fn ExtentSet.new() -> ExtentSet { ExtentSet {} }
+
+priv fn span_prio(x: u64) -> u64 {
+    let h = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB)
+    h ^ (h >> 31)
+}
+
+/// Inserts `[start, end)` on `device` and returns how many bytes were not already covered.
+pub fn ExtentSet.add(mut s: ExtentSet, device: u64, start: u64, end: u64) -> u64 {
+    if start >= end { return 0 }
+    let root = s.roots.get(device) ?? NONE
+    let (left, rest) = s.split_end_lt(root, start)
+    let (mid, right) = s.split_start_gt(rest, end)
+    let covered: u64 = 0
+    let merged_start = start
+    let merged_end = end
+    if mid != NONE {
+        let stack: Vec<u32> = [mid]
+        loop {
+            let u = try { stack.pop()? } catch { NotFound {} => break }
+            let n = s.nodes[u.to_u64()]
+            if n.left != NONE { stack.push(n.left) }
+            if n.right != NONE { stack.push(n.right) }
+            let lo = std.num.max(n.start, start)
+            let hi = std.num.min(n.end, end)
+            if hi > lo { covered += hi - lo }
+            if n.start < merged_start { merged_start = n.start }
+            if n.end > merged_end { merged_end = n.end }
+            s.free.push(u)
+        }
+    }
+    let idx = s.alloc_node(SpanNode { start: merged_start, end: merged_end, prio: span_prio(merged_start) })
+    let next = s.merge(s.merge(left, idx), right)
+    s.roots.insert(device, next)
+    (end - start) - covered
+}
+
+priv fn ExtentSet.alloc_node(mut s: ExtentSet, node: SpanNode) -> u32 {
+    if !s.free.is_empty() {
+        let idx = try { s.free.pop()? } catch { NotFound {} => NONE }
+        if idx != NONE {
+            s.nodes[idx.to_u64()] = node
+            return idx
+        }
+    }
+    let idx = s.nodes.len().to_u32()
+    s.nodes.push(node)
+    idx
+}
+
+/// Splits `u` into `(lt, ge)` where `lt` has `node.end < limit` and `ge` has `node.end >= limit`.
+priv fn ExtentSet.split_end_lt(mut s: ExtentSet, u: u32, limit: u64) -> (u32, u32) {
+    if u == NONE { return (NONE, NONE) }
+    let i = u.to_u64()
+    if s.nodes[i].end < limit {
+        let (rl, rr) = s.split_end_lt(s.nodes[i].right, limit)
+        s.nodes[i].right = rl
+        (u, rr)
+    } else {
+        let (ll, lr) = s.split_end_lt(s.nodes[i].left, limit)
+        s.nodes[i].left = lr
+        (ll, u)
+    }
+}
+
+/// Splits `u` into `(le, gt)` where `le` has `node.start <= limit` and `gt` has `node.start > limit`.
+priv fn ExtentSet.split_start_gt(mut s: ExtentSet, u: u32, limit: u64) -> (u32, u32) {
+    if u == NONE { return (NONE, NONE) }
+    let i = u.to_u64()
+    if s.nodes[i].start <= limit {
+        let (rl, rr) = s.split_start_gt(s.nodes[i].right, limit)
+        s.nodes[i].right = rl
+        (u, rr)
+    } else {
+        let (ll, lr) = s.split_start_gt(s.nodes[i].left, limit)
+        s.nodes[i].left = lr
+        (ll, u)
+    }
+}
+
+priv fn ExtentSet.merge(mut s: ExtentSet, a: u32, b: u32) -> u32 {
+    if a == NONE { return b }
+    if b == NONE { return a }
+    let ai = a.to_u64()
+    let bi = b.to_u64()
+    if s.nodes[ai].prio > s.nodes[bi].prio {
+        s.nodes[ai].right = s.merge(s.nodes[ai].right, b)
+        a
+    } else {
+        s.nodes[bi].left = s.merge(a, s.nodes[bi].left)
+        b
+    }
+}

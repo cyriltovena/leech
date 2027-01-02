@@ -67,6 +67,7 @@ pub struct Disk {
     cargo_targets: Vec<(u32,str)> = []
     cache_tags: std.Set<u32> = std.Set.new()
     counted: std.Set<u64> = std.Set.new()
+    extents: ExtentSet = ExtentSet.new()
     sums: [Sum; 15] = [Sum {}; 15]
     files: u64 = 0
     denied: u64 = 0
@@ -167,6 +168,16 @@ priv fn Disk.add_folder(mut d: Disk, b: Batch, l: Listed) -> bool {
         let same_file = b.links[k]
         if d.counted.insert(same_file.shared) { d.add_bytes(same_file.id, same_file.bytes) }
     }
+    for k in l.extents_at.to_u64()..l.extents_end.to_u64() {
+        let f = b.extent_files[k]
+        if f.shared != 0 && !d.counted.insert(f.shared) { continue }
+        let added: u64 = 0
+        for m in f.at.to_u64()..f.end.to_u64() {
+            let span = b.extents[m]
+            added += d.extents.add(f.device, span.start, span.end)
+        }
+        d.add_bytes(f.id, added)
+    }
     true
 }
 
@@ -215,6 +226,7 @@ priv fn Disk.add_bytes(mut d: Disk, node: u32, bytes: u64) {
 pub fn Disk.finish(mut d: Disk) {
     d.late = []
     d.counted = std.Set.new()
+    d.extents = ExtentSet.new()
     // A parent always comes before its children, so one pass in reverse goes up the tree.
     // Bloat does not count for the project around it.
     let n = d.nodes.len()
