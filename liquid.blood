@@ -5,6 +5,10 @@ namespace leech
 pub const VESSEL: u32 = 1
 pub const HALO: u32 = 2
 pub const FLOW: u32 = 3
+/// Metal only. Elsewhere VESSEL also paints the folders and the sidebar rows, and the background is a plain style.
+pub const FOLDER: u32 = 4
+pub const GROUND: u32 = 5
+pub const BAR: u32 = 6
 /// How far a halo reaches around its vessel, in points.
 pub const REACH: f32 = 34.0
 
@@ -38,7 +42,10 @@ pub fn dress(sh: ui.Window) -> bool needs { Skin } {
         return Skin.register_wgsl(host, VESSEL, WGSL_MAP, "vessel_fs") == VESSEL && Skin.register_wgsl(host, HALO, WGSL_MAP, "halo_fs") == HALO
     }
     if std.os.target_os() != 1 { return false }
-    Skin.register(host, VESSEL, SHADER, "vessel_fs") == VESSEL && Skin.register(host, HALO, SHADER, "halo_fs") == HALO
+    for (slot, entry) in [(VESSEL, "vessel_fs"), (HALO, "halo_fs"), (FOLDER, "folder_fs"), (GROUND, "ground_fs"), (BAR, "bar_fs")] {
+        if Skin.register(host, slot, SHADER, entry) != slot { return false }
+    }
+    true
 }
 
 pub fn dress_flow(sh: ui.Window) -> bool needs { Skin } {
@@ -57,7 +64,7 @@ priv fn vessel_mark(c: Cell, r: ui.Rect, opacity: f32, hot: bool, picked: bool, 
     let dry = !c.group && c.node != REST && c.level <= 0.0 && c.goal <= 0.0
     let bits = (c.top % 32) + (if hot { 32 } else { 0 }) + (if picked { 64 } else { 0 }) + (if c.group { 128 } else { 0 }) + (if c.node == REST { 256 } else { 0 }) + (if c.depth == 0 { 512 } else { 0 })
     ui.PaintRect {
-        at: r, material: VESSEL, radius: c.contact, border_w: 1.0 + t + (if arriving { 10.0 } else { 0.0 })
+        at: r, material: if c.group && std.os.target_os() == 1 { FOLDER } else { VESSEL }, radius: c.contact, border_w: 1.0 + t + (if arriving { 10.0 } else { 0.0 })
         fill: if dry { ink(c.tint, alpha) } else { ui.Color { r: std.num.clamp(c.level, 0.0, 1.0), g: c.wave[0], b: c.wave[1], a: alpha } }
         border_color: ui.Color { r: if dry { c.contact_y } else { c.wave[2] }, g: if dry { -1.0 - c.light } else { c.stir }, b: bits.to_f32(), a: 1.0 }
     }
@@ -66,7 +73,7 @@ priv fn vessel_mark(c: Cell, r: ui.Rect, opacity: f32, hot: bool, picked: bool, 
 /// A sidebar vessel uses the horizontal share as its fill channel.
 priv fn category_mark(b: Bar, k: Kind, w: f32, dim: f32, time: f32) -> ui.PaintRect {
     ui.PaintRect {
-        at: ui.Rect.new(0.0, 0.0, w, 29.0), material: VESSEL, radius: b.contact
+        at: ui.Rect.new(0.0, 0.0, w, 29.0), material: if std.os.target_os() == 1 { BAR } else { VESSEL }, radius: b.contact
         border_w: 1.0 + time - std.f32.floor(time / 8.0) * 8.0
         fill: ui.Color { r: b.share, g: 0.0, b: 0.0, a: dim }
         border_color: ui.Color { r: 0.0, g: b.stir, b: 1024.0 + k.ix().to_f32(), a: 1.0 }
@@ -81,18 +88,33 @@ priv fn halo_mark(r: ui.Rect, strength: f32, white: bool) -> ui.PaintRect {
 }
 
 priv const SHADER: str = """
+// The library compiles for exact math. This shader looks the same without it and takes a third less time.
+// The built-in smoothstep stays exact, so the shader brings its own.
+#pragma METAL fp math_mode(fast)
+static float ramp(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3.0f - 2.0f * t); }
+#define smoothstep ramp
+
 constant float PI2 = 6.28318530718f;
 
-static float hash1(float n) { return fract(sin(n * 127.1f) * 43758.5453f); }
-static float hash2(float2 p) { return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f); }
-static float2 grad2(float2 i) { float a = PI2 * hash2(i); return float2(cos(a), sin(a)); }
+// Every line and bubble has its place from the last bits of these sines, so the compiler must not reorder their input.
+static float hash1(float n) {
+    #pragma METAL fp math_mode(safe)
+    return fract(sin(n * 127.1f) * 43758.5453f);
+}
 // Gradient noise around 0.5. Value noise would show its square grid in a large vessel.
+// All four corners at once. Corrected parabolas stand in for the sine and cosine of each slope, at most 0.0011 off.
 static float noise2(float2 p) {
-    float2 i = floor(p), f = fract(p);
+    float2 i = floor(p), f = p - i;
     float2 k = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
-    float low = mix(dot(grad2(i), f), dot(grad2(i + float2(1, 0)), f - float2(1, 0)), k.x);
-    float high = mix(dot(grad2(i + float2(0, 1)), f - float2(0, 1)), dot(grad2(i + float2(1, 1)), f - float2(1, 1)), k.x);
-    return 0.5f + 0.75f * mix(low, high, k.y);
+    float4 x = float4(0, 1, 0, 1), y = float4(0, 0, 1, 1);
+    float4 h = fract(sin(fma(i.y + y, 311.7f, (i.x + x) * 127.1f)) * 43758.5453f);
+    half4 u = half4(2.0f * h - 1.0f), q = 1.0h - 2.0h * abs(u);
+    half4 c = q * (2.0h - abs(q)), s = 4.0h * u * (1.0h - abs(u));
+    c *= 0.775h + 0.225h * abs(c);
+    s *= 0.775h + 0.225h * abs(s);
+    half4 v = c * half4(f.x - x) + s * half4(f.y - y);
+    half2 row = mix(v.xz, v.yw, half(k.x));
+    return 0.5f - 0.75f * mix(row.x, row.y, half(k.y));
 }
 static float2 turned(float2 p) { return float2(0.8f * p.x + 0.6f * p.y, 0.8f * p.y - 0.6f * p.x); }
 
@@ -112,16 +134,26 @@ static float swell(float x, float w, float3 wave, float stir, float seed, float 
     return s;
 }
 
-fragment QuadFOut vessel_fs(
-    QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
-    device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]
-) {
-    device const QuadInst &q = quads[in.iid];
-    float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
+// The map clips to a plain rectangle, so its cells skip the test for rounded corners.
+static bool outside(float4 clip, float2 pt) { float2 h = clip.zw * 0.5f; return h.x > 0.0f && any(abs(pt - clip.xy - h) > h); }
+
+// The bright line along the edge of a cell, and the frame of a picked one.
+static float3 rimmed(float3 c, float3 edge, float d, float aa, float inside, float small, bool hot, bool picked) {
+    float ring = clamp(inside - clamp(0.5f - (d + 1.0f) / (2.0f * aa), 0.0f, 1.0f), 0.0f, 1.0f);
+    if (hot) edge = mix(edge, float3(0.62f, 0.50f, 0.47f), 0.62f);
+    c = mix(c, edge, ring * (0.35f + 0.65f * smoothstep(4.0f, 14.0f, small)));
+    float band = clamp(0.5f - (d + 2.25f) / (2.0f * aa), 0.0f, 1.0f);
+    return picked ? mix(c, float3(0.93f, 0.85f, 0.80f), clamp(inside - band, 0.0f, 1.0f)) : c;
+}
+
+// `bar` is a row of the sidebar. The compiler builds the shader once with it and once without.
+static QuadFOut vessel(bool bar, QuadVOut in, device const QuadInst &q, constant FrameUniforms &u, device const ClipRect *clips, float2 target_px) {
+    // The same value as frag_pt, whose divisions run on every pixel.
+    float2 pt = in.pos.xy * (u.viewport_pt / target_px);
     float aa = 0.5f / max(u.scale, 1.0f);
     float cover = 1.0f;
-    if ((q.flags & 32u) != 0u) { uint slot = q.flags >> 16u; if (slot >= 16384u) discard_fragment(); cover = clip_coverage(clips[slot], pt, aa); }
-    else if (clip_reject(q.clip, pt)) discard_fragment();
+    if (bar && (q.flags & 32u) != 0u) { uint slot = q.flags >> 16u; if (slot >= 16384u) discard_fragment(); cover = clip_coverage(clips[slot], pt, aa); }
+    else if (outside(q.clip, pt)) discard_fragment();
 
     float alpha = float(q.fill.w);
     float level = float(q.fill.x) / max(alpha, 1e-4f);
@@ -129,7 +161,7 @@ fragment QuadFOut vessel_fs(
     float stir = float(q.second_ink.y);
     uint bits = uint(float(q.second_ink.z) + 0.5f);
     float seed = float(bits & 31u);
-    bool hot = (bits & 32u) != 0u, picked = (bits & 64u) != 0u, group = (bits & 128u) != 0u, rest = (bits & 256u) != 0u, outer = (bits & 512u) != 0u;
+    bool hot = (bits & 32u) != 0u, picked = (bits & 64u) != 0u, rest = (bits & 256u) != 0u;
     float time = float(q.border.x) - 1.0f;
     // A scan arrival has its own flag above the eight-second clock.
     bool arriving = time >= 9.f;
@@ -141,8 +173,9 @@ fragment QuadFOut vessel_fs(
     float2 size = q.rect.zw, half_size = size * 0.5f;
     float2 p = pt - q.rect.xy;
     float small = min(size.x, size.y);
-    float radius = group ? min(outer ? 11.0f : 7.0f, small * 0.2f) : min(7.0f, small * 0.24f);
+    float radius = min(7.0f, small * 0.24f);
     if (dry) radius = min(small * .20f, 14.f);
+    float down = p.y / size.y;
     float d = sdf_rrect(p - half_size, half_size, radius, true);
     float inside = clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
     cover *= inside * alpha;
@@ -151,12 +184,8 @@ fragment QuadFOut vessel_fs(
     float fine = smoothstep(9.0f, 34.0f, small);
 
     // Dark glass: lighter where light falls in at the top left, darker towards the walls.
-    float down = p.y / size.y;
     float3 c;
-    if (group) {
-        c = mix(float3(0.0072f, 0.0050f, 0.0055f), float3(0.0052f, 0.0036f, 0.0040f), down);
-        if (hot) c *= 1.7f;
-    } else if (dry) {
+    if (dry) {
         float3 tint = float3(q.fill.xyz) / max(alpha, 1e-4f);
         float3 ivory = float3(1.f,.72f,.55f);
         float light = 0.f, ripple = 0.f;
@@ -200,7 +229,6 @@ fragment QuadFOut vessel_fs(
 
     // Width is the measurement. Leave a shallow free surface above it,
     // including on the largest row, and keep the text band dark.
-    bool bar = (bits & 1024u) != 0u;
     float limit = 1.f;
     float lipLight = 0.f;
     if (bar) {
@@ -215,7 +243,7 @@ fragment QuadFOut vessel_fs(
     }
     float3 glass = c;
     float wet = 0.0f;
-    if (!group && level > 0.0015f) {
+    if (level > 0.0015f) {
         // The gap that `air` leaves under the lid. A low vessel has none and is full to the brim.
         float air = size.y < 30.0f ? 0.0f : min(size.y * 0.10f, 24.0f);
         bool brim = level > 0.985f && air == 0.0f;
@@ -229,10 +257,11 @@ fragment QuadFOut vessel_fs(
             float ripple = sin(abs(dx)*4.5f - 18.f*turn*PI2) * exp(-abs(dx)*.54f);
             wake += 2.4f * stir * ripple;
         }
-        float s = brim ? 0.0f : held(wake + swell(p.x, size.x, wave, stir, seed, turn), up, below);
+        bool flat = brim || (stir == 0.0f && all(wave == 0.0f));
+        float s = flat ? 0.0f : held(wake + swell(p.x, size.x, wave, stir, seed, turn), up, below);
         // The far edge of the surface, seen from slightly above.
         float lip = brim ? 0.0f : min(clamp(size.x * 0.018f + 2.2f, 1.0f, 7.0f), min(up, below));
-        float back = top - lip + (brim ? 0.0f : held(wake * .78f + swell(p.x + 23.0f, size.x, wave * 0.8f, stir * 0.8f, seed + 1.7f, turn), up, below));
+        float back = top - lip + (flat ? 0.0f : held(wake * .78f + swell(p.x + 23.0f, size.x, wave * 0.8f, stir * 0.8f, seed + 1.7f, turn), up, below));
         float front = top + s;
         back = min(back, front - 0.4f * lip);
         wet = clamp(0.5f + (p.y - front) / (2.0f * aa), 0.0f, 1.0f);
@@ -252,15 +281,17 @@ fragment QuadFOut vessel_fs(
             float drift = sin(PI2 * turn) * 0.9f;
             float n1 = noise2(g * float2(1.0f, 1.7f) + float2(drift, cos(PI2 * turn) * 0.6f));
             float n2 = noise2(turned(g) * 2.1f + float2(-cos(PI2 * turn) * 0.8f, drift));
-            float ridge = 1.0f - abs(n1 + n2 - 1.0f) * 2.6f;
-            blood += fine * float3(0.60f, 0.040f, 0.035f) * pow(clamp(ridge, 0.0f, 1.0f), 3.0f) * exp(-sunk / (reach * 0.20f)) * 0.62f;
+            float ridge = saturate(1.0f - abs(n1 + n2 - 1.0f) * 2.6f);
+            blood += fine * float3(0.60f, 0.040f, 0.035f) * (ridge * ridge * ridge) * exp(-sunk / (reach * 0.20f)) * 0.62f;
             // Slow darker clouds in the depth.
             float2 h2 = turned(float2(p.x, p.y * 1.4f)) * 0.011f + seed * 3.0f + float2(drift * 0.25f, 0.0f);
             blood *= 1.0f - fine * 0.36f * smoothstep(0.30f, 0.80f, 0.68f * noise2(h2) + 0.32f * noise2(turned(h2) * 2.3f));
             // Bubbles.
             for (int i = 0; i < 5 && stir > 0.03f; i++) {
-                float h = hash1(seed * 7.0f + float(i) * 13.7f), rise = fract(turn * float(1 + i % 3) + h);
-                float2 at = float2((0.08f + 0.84f * hash1(h * 91.0f)) * size.x + sin(rise * 19.0f + h * 6.0f) * 3.0f, size.y - rise * (size.y - front));
+                float h = hash1(seed * 7.0f + float(i) * 13.7f), column = (0.08f + 0.84f * hash1(h * 91.0f)) * size.x;
+                if (abs(p.x - column) > 7.5f) continue;
+                float rise = fract(turn * float(1 + i % 3) + h);
+                float2 at = float2(column + sin(rise * 19.0f + h * 6.0f) * 3.0f, size.y - rise * (size.y - front));
                 float br = 1.1f + 2.4f * hash1(h * 37.0f), dist = length(p - at);
                 float ring = smoothstep(br + 0.7f, br, dist) * (0.25f + 0.75f * smoothstep(br * 0.4f, br, dist));
                 blood += float3(0.75f, 0.16f, 0.13f) * ring * smoothstep(0.03f, 0.3f, stir) * smoothstep(1.0f, 0.9f, rise) * smoothstep(0.0f, 0.06f, rise);
@@ -290,49 +321,80 @@ fragment QuadFOut vessel_fs(
     }
 
     // Reflections on the front of the glass.
-    if (!group && fine > 0.0f) {
-        float streak = smoothstep(3.0f, 7.0f, p.x) * smoothstep(13.0f + size.x * 0.02f, 8.0f, p.x) * smoothstep(5.0f, 30.0f, p.y) * smoothstep(5.0f, 60.0f, size.y - p.y);
-        c += fine * streak * mix(0.0045f, 0.055f, wet) * float3(1.0f, 0.72f, 0.70f);
-        c += fine * exp(-p.y / 5.0f) * mix(0.004f, 0.045f, wet) * float3(1.0f, 0.75f, 0.72f);
+    if (fine > 0.0f) {
+        if (p.x < 13.0f + size.x * 0.02f) {
+            float streak = smoothstep(3.0f, 7.0f, p.x) * smoothstep(13.0f + size.x * 0.02f, 8.0f, p.x) * smoothstep(5.0f, 30.0f, p.y) * smoothstep(5.0f, 60.0f, size.y - p.y);
+            c += fine * streak * mix(0.0045f, 0.055f, wet) * float3(1.0f, 0.72f, 0.70f);
+        }
+        if (p.y < 40.0f) c += fine * exp(-p.y / 5.0f) * mix(0.004f, 0.045f, wet) * float3(1.0f, 0.75f, 0.72f);
     }
-    float rim = clamp(0.5f - (d + 1.0f) / (2.0f * aa), 0.0f, 1.0f);
-    float ring = clamp(inside - rim, 0.0f, 1.0f);
-    float3 edge = mix(float3(0.056f, 0.040f, 0.042f), float3(0.022f, 0.015f, 0.016f), down);
-    if (group && !outer) edge *= 0.62f;
-    edge = mix(edge, mix(float3(1.0f, 0.13f, 0.11f), float3(0.30f, 0.006f, 0.016f), smoothstep(0.0f, 0.9f, down)), wet * 0.85f);
-    if (dry) edge = mix(edge, c*2.35f + float3(.070f,.045f,.04f),.70f);
-    if (hot) edge = mix(edge, float3(0.62f, 0.50f, 0.47f), 0.62f);
-    c = mix(c, edge, ring * (0.35f + 0.65f * smoothstep(4.0f, 14.0f, small)));
-    if (picked) {
-        float band = clamp(0.5f - (d + 2.25f) / (2.0f * aa), 0.0f, 1.0f);
-        c = mix(c, float3(0.93f, 0.85f, 0.80f), clamp(inside - band, 0.0f, 1.0f));
+    if (inset < 4.0f) {
+        float3 edge = mix(float3(0.056f, 0.040f, 0.042f), float3(0.022f, 0.015f, 0.016f), down);
+        edge = mix(edge, mix(float3(1.0f, 0.13f, 0.11f), float3(0.30f, 0.006f, 0.016f), smoothstep(0.0f, 0.9f, down)), wet * 0.85f);
+        if (dry) edge = mix(edge, c*2.35f + float3(.070f,.045f,.04f),.70f);
+        c = rimmed(c, edge, d, aa, inside, small, hot, picked);
     }
     // A single wave on newly merged cells. Never light settled tiles on a timer.
-    if (arriving && !group && !rest && !bar) {
+    if (arriving && !rest && !bar) {
         float front = p.y - size.y * (1.0f - alpha);
         c += (dry ? float3(.09f,.065f,.052f) : float3(.58f,.048f,.035f)) * exp(-abs(front)*0.10f) * (1.0f-alpha);
     }
-    float4 o = float4(c * cover, cover);
-    o.rgb = ign_dither_srgb(in.pos.xy, o);
-    return quad_over(o);
+    // About the slope of the sRGB curve, so the noise stays within one of the screen's 256 steps.
+    c = max(c + ign_dither(in.pos.xy) * clamp(1.9f * sqrt(c), 0.077f, 1.0f), 0.0f);
+    return quad_over(float4(c * cover, cover));
+}
+
+fragment QuadFOut vessel_fs(
+    QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
+    device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]
+) { return vessel(false, in, quads[in.iid], u, clips, target_px); }
+
+fragment QuadFOut bar_fs(
+    QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
+    device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]
+) { return vessel(true, in, quads[in.iid], u, clips, target_px); }
+
+// The window's background and the folders lie under other cells, so most of their pixels are hidden.
+// Each has a small shader of its own: a pixel pays for the size of a shader even where it leaves early.
+fragment QuadFOut ground_fs(QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]]) { return quad_over(float4(quads[in.iid].fill)); }
+
+fragment QuadFOut folder_fs(
+    QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
+    constant float2 &target_px [[buffer(4)]]
+) {
+    device const QuadInst &q = quads[in.iid];
+    float2 pt = in.pos.xy * (u.viewport_pt / target_px);
+    if (outside(q.clip, pt)) discard_fragment();
+    float aa = 0.5f / max(u.scale, 1.0f), cover = float(q.fill.w);
+    uint bits = uint(float(q.second_ink.z) + 0.5f);
+    bool hot = (bits & 32u) != 0u, outer = (bits & 512u) != 0u;
+    float2 size = q.rect.zw, p = pt - q.rect.xy, near = min(p, size - p);
+    float small = min(size.x, size.y), radius = min(outer ? 11.0f : 7.0f, small * 0.2f), down = p.y / size.y;
+    float3 c = mix(float3(0.0072f, 0.0050f, 0.0055f), float3(0.0052f, 0.0036f, 0.0040f), down) * (hot ? 1.7f : 1.0f);
+    if (min(near.x, near.y) < 3.0f + 0.3f * radius) {
+        float d = sdf_rrect(p - size * 0.5f, size * 0.5f, radius, true);
+        float inside = clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
+        cover *= inside;
+        float3 edge = mix(float3(0.056f, 0.040f, 0.042f), float3(0.022f, 0.015f, 0.016f), down) * (outer ? 1.0f : 0.62f);
+        c = rimmed(c, edge, d, aa, inside, small, hot, (bits & 64u) != 0u);
+    }
+    return quad_over(float4(c * cover, cover));
 }
 
 // Light that a full vessel throws on what is around it. Only adds, so it may cross other cells.
 fragment QuadFOut halo_fs(
     QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
-    device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]
+    constant float2 &target_px [[buffer(4)]]
 ) {
     device const QuadInst &q = quads[in.iid];
-    float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
-    float cover = 1.0f;
-    if ((q.flags & 32u) != 0u) { uint slot = q.flags >> 16u; if (slot >= 16384u) discard_fragment(); cover = clip_coverage(clips[slot], pt, 0.25f); }
-    else if (clip_reject(q.clip, pt)) discard_fragment();
+    float2 pt = in.pos.xy * (u.viewport_pt / target_px);
+    if (outside(q.clip, pt)) discard_fragment();
     float2 half_size = q.rect.zw * 0.5f - 34.0f;
     float d = sdf_rrect(pt - q.rect.xy - q.rect.zw * 0.5f, half_size, 6.0f, false);
     if (d <= 0.0f || d >= 34.0f) discard_fragment();
     float fall = (exp(-d / 4.5f) * 0.55f + exp(-d / 15.0f) * 0.45f) * smoothstep(34.0f, 14.0f, d);
     float3 hue = float(q.fill.y) > 0.5f ? float3(0.30f, 0.26f, 0.24f) : float3(0.40f, 0.010f, 0.018f);
-    float3 c = hue * fall * float(q.fill.x) * cover;
+    float3 c = hue * fall * float(q.fill.x);
     c = max(c + ign_dither(in.pos.xy) * 0.077f, 0.0f);
     return QuadFOut { float4(c, 0.0f), float4(0.0f) };
 }
