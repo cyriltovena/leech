@@ -94,6 +94,28 @@ gh attestation verify "leech-<version>-linux-x86_64.tar.gz" \
   --deny-self-hosted-runners
 ```
 
+### AppImage
+
+The same release also publishes AppImages (`leech-<version>-linux-x86_64.AppImage` and `leech-<version>-linux-arm64.AppImage`) with the same bundled `libwgpu_native.so`, Vulkan, Wayland or X11, and x86-64-v3 requirements. Install Zenity for the **Folder…** picker.
+
+```sh
+chmod +x "leech-<version>-linux-x86_64.AppImage"
+./"leech-<version>-linux-x86_64.AppImage"
+```
+
+If FUSE is unavailable, run with `--appimage-extract-and-run`.
+
+Verify the checksum and Sigstore build provenance before running an AppImage:
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS-linux
+gh attestation verify "leech-<version>-linux-x86_64.AppImage" \
+  --repo cyriltovena/leech \
+  --signer-workflow cyriltovena/leech/.github/workflows/linux-release.yml \
+  --source-ref "refs/tags/v<version>" \
+  --deny-self-hosted-runners
+```
+
 On Arch Linux, use the Linux release tarball above when available. The [Arch PKGBUILD](packaging/arch/README.md) is a historical example pinned to Leech 0.1.2 and Blood 0.0.22.
 
 ### Optional Cachix binary cache
