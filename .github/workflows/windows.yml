@@ -34,8 +34,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $kit = (New-Item -Type Directory "$env:RUNNER_TEMP/blood").FullName
-          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip -OutFile "$kit/dist.zip"
-          if ((Get-FileHash "$kit/dist.zip").Hash -ne '5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914') { throw 'Blood checksum mismatch' }
+          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip -OutFile "$kit/dist.zip"
+          if ((Get-FileHash "$kit/dist.zip").Hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') { throw 'Blood checksum mismatch' }
           tar -xf "$kit/dist.zip" -C $kit
           $env:PATH = "$kit/bin;$env:PATH"
           blood pkg fetch
@@ -58,8 +58,8 @@ jobs:
           set -eu
           compiler="$RUNNER_TEMP/blood"
           mkdir "$compiler"
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
-          echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  $compiler/dist.tgz" | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
+          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  $compiler/dist.tgz" | sha256sum -c -
           tar xzf "$compiler/dist.tgz" -C "$compiler"
           export BLOOD_STD_STORE="$compiler/std-store"
           "$compiler/blood" pkg fetch

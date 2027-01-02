@@ -1,6 +1,6 @@
 Package {
     name: "leech"
-    version: "0.1.11"
+    version: "0.1.12"
     windows: Windows { icon: "packaging/Leech.ico", product: "Leech", description: "Leech" }
     entry: "leech.main"
     ffi: Ffi {
@@ -8,11 +8,11 @@ Package {
         windows: Link { c_sources: ["packaging/folder_windows.c", "packaging/material_windows.c"], libs: ["shell32", "uuid"] }
         macos: Link { c_sources: ["packaging/text.m", "packaging/dock.m", "packaging/menu.m", "packaging/updates.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit", "ServiceManagement"] }
     }
-    toolchain: "0.0.25"
+    toolchain: "0.0.30"
     deps: [
-        Dep { name: "toml", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "427981f4d5a53da52eaa1f70b75170bd23c2de46", path: "pkg/toml" } }
-        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "427981f4d5a53da52eaa1f70b75170bd23c2de46", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "427981f4d5a53da52eaa1f70b75170bd23c2de46", path: "pkg/ui/tokens" } }
-        Dep { name: "transfusion", source: .Git { url: "https://github.com/cyriltovena/transfusion.git", tag: "v0.1.0-alpha.9" }, allow_ffi: true, allow_callbacks: ["tf_inspect"] }
+        Dep { name: "toml", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309", path: "pkg/toml" } }
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309", path: "pkg/ui/tokens" } }
+        Dep { name: "transfusion", source: .Git { url: "https://github.com/cyriltovena/transfusion.git", tag: "v0.1.0-alpha.10" }, allow_ffi: true, allow_callbacks: ["tf_inspect"] }
     ]
 }

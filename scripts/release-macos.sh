@@ -7,7 +7,7 @@ export COPYFILE_DISABLE=1
 app=dist/Leech.app/Contents
 version=$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")
 name="leech-$version-macos-universal"
-compiler=${BLOOD_ROOT:-"$HOME/.blood/toolchains/v0.0.25"}
+compiler=${BLOOD_ROOT:-"$HOME/.blood/toolchains/v0.0.30"}
 stage=$(mktemp -d "$PWD/dist/.release.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name/third-party"

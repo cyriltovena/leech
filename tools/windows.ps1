@@ -48,7 +48,7 @@ END
 & llvm-rc.exe /FO "$ir/version.res" "$ir/version.rc"
 if ($LASTEXITCODE -ne 0) { throw 'Failed to compile Leech version information' }
 
-# Blood 0.0.25 puts RT_VERSION first after the null header. Keep the manifest and any
+# Blood 0.0.30 puts RT_VERSION first after the null header. Keep the manifest and any
 # other resources byte for byte, including the original alignment and language.
 $resources = [IO.File]::ReadAllBytes("$ir/blood0.res")
 # Each header starts with the payload size and header size, then ordinal type and ID.

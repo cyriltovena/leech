@@ -1,10 +1,10 @@
 Custom Direct3D 12 quad materials for the Windows host of Blood UI.
-Based on Blood UI 427981f4d5a53da52eaa1f70b75170bd23c2de46 (v0.0.25).
+Based on Blood UI c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 (v0.0.30).
 MIT; see tools/blood-ui.LICENSE for the Blood UI copyright and permission notice.
 tools/windows.ps1 applies it to the sources that Blood stages for the Windows link.
 
 diff --git a/win/d3d12_win.c b/win/d3d12_win.c
-index 5f54b87..80f16bc 100644
+index ac8bcec..5f78547 100644
 --- a/win/d3d12_win.c
 +++ b/win/d3d12_win.c
 @@ -12,6 +12,9 @@
@@ -17,7 +17,7 @@ index 5f54b87..80f16bc 100644
  #ifndef WIN32_LEAN_AND_MEAN
  #define WIN32_LEAN_AND_MEAN
  #endif
-@@ -150,6 +153,21 @@ typedef struct UiPsoSet {
+@@ -149,6 +152,21 @@ typedef struct UiPsoSet {
  // 1280 = lcm(256, 80, 64, 32, 16), so every CBV address and StructuredBuffer FirstElement is exact.
  #define RING_ALIGN         1280uLL
 
@@ -39,7 +39,7 @@ index 5f54b87..80f16bc 100644
  #define COM_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
  static uint64_t align_up(uint64_t v, uint64_t a) {
-@@ -847,6 +865,11 @@ struct UiGpu {
+@@ -937,6 +955,11 @@ struct UiGpu {
      bool                        test_capture_bb;
      bool                        test_bb_valid;
  #endif
@@ -50,25 +50,25 @@ index 5f54b87..80f16bc 100644
 +    ID3D12PipelineState        *mat_pso[UI_MAX_MATERIALS];
  };
 
- // Call the explicit out-parameter vtable slot directly: both the Windows SDK
-@@ -1482,6 +1505,7 @@ static void release_gpu_objects(UiGpu *g, bool skip_wait, bool keep_retained) {
+ // Call the explicit out-parameter vtable slot directly using the Windows COM
+@@ -1955,6 +1978,7 @@ static bool release_gpu_objects(UiGpu *g, bool skip_wait, bool keep_retained) {
      COM_RELEASE(g->fence);
      COM_RELEASE(g->rtv_heap);
      COM_RELEASE(g->srv_heap);
 +    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) COM_RELEASE(g->mat_pso[i]);
+     return true;
  }
 
- static uint32_t next_image_inst_cap(uint32_t cur, uint32_t need, uint64_t max_bytes) {
-@@ -1720,6 +1744,8 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -2291,6 +2315,8 @@ void ui_gpu_destroy(UiGpu *g) {
+         free(g->retired_res);
+         if (g->frame_waitable) CloseHandle(g->frame_waitable);
      }
-
-     release_gpu_objects(g, false, false);
 +    for (uint32_t i = 0u; i < UI_MAX_MATERIALS; i++) COM_RELEASE(g->mat_ps[i]);
 +    COM_RELEASE(g->mat_vs);
-     if (g->shared) {
-         shared_release(g->shared, g->surf.prefer_warp);
-         g->shared = NULL;
-@@ -1903,6 +1929,13 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
+     if (g->fence_ev) {
+         CloseHandle(g->fence_ev);
+         g->fence_ev = NULL;
+@@ -2496,6 +2522,13 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
      g->next_recover_us = 0uLL;
      g->healthy_presents = 0u;
      ui_text_mark_all_dirty(g->text);
@@ -82,7 +82,7 @@ index 5f54b87..80f16bc 100644
      return true;
  }
 
-@@ -2420,16 +2453,27 @@ static void set_draw_cb(
+@@ -3017,16 +3050,27 @@ static void set_draw_cb(
      ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 4u, vals, 0u);
  }
 
@@ -113,7 +113,7 @@ index 5f54b87..80f16bc 100644
          set_draw_cb(cmd, i, clip_cnt, 0u, 0u);
          ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, j - i, 0u, i);
          i = j;
-@@ -3727,6 +3771,74 @@ uint64_t ui_gpu_render(
+@@ -4415,6 +4459,79 @@ uint64_t ui_gpu_render(
  // -----------------------------------------------------------------------------
  // Faces, Uploaded Images & External Textures
  // -----------------------------------------------------------------------------
@@ -142,6 +142,7 @@ index 5f54b87..80f16bc 100644
 +    if (!g || !g->shared || slot == 0u || slot > UI_MAX_MATERIALS) return false;
 +    uint32_t ix = slot - 1u;
 +    if (!hlsl_src || hlsl_len == 0u) {
++        if (g->mat_pso[ix] && !wait_gpu_idle(g)) return false;
 +        COM_RELEASE(g->mat_pso[ix]);
 +        COM_RELEASE(g->mat_ps[ix]);
 +        return true;
@@ -177,7 +178,11 @@ index 5f54b87..80f16bc 100644
 +        return false;
 +    }
 +    // A frame in flight may still use the old pipeline.
-+    if (g->mat_pso[ix]) wait_gpu_idle(g);
++    if (g->mat_pso[ix] && !wait_gpu_idle(g)) {
++        COM_RELEASE(pso);
++        COM_RELEASE(ps);
++        return false;
++    }
 +    COM_RELEASE(g->mat_pso[ix]);
 +    COM_RELEASE(g->mat_ps[ix]);
 +    g->mat_pso[ix] = pso;
@@ -341,10 +346,10 @@ index 0000000..1077f15
 +    return outv;
 +}
 diff --git a/win/shell_win.c b/win/shell_win.c
-index a3c1740..0f3637b 100644
+index ff27b1b..e3cde1d 100644
 --- a/win/shell_win.c
 +++ b/win/shell_win.c
-@@ -5425,6 +5425,19 @@ uint64_t blood_ui_present_frame(
+@@ -5580,6 +5580,19 @@ uint64_t blood_ui_present_frame(
      return us;
  }
 
@@ -365,10 +370,10 @@ index a3c1740..0f3637b 100644
  uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
      BORROW_SHELL(s, host);
 diff --git a/win/ui_win.h b/win/ui_win.h
-index 3c27340..f8a4d6c 100644
+index 679517a..7d66e21 100644
 --- a/win/ui_win.h
 +++ b/win/ui_win.h
-@@ -218,6 +218,10 @@ uint64_t ui_gpu_render(
+@@ -234,6 +234,10 @@ uint64_t ui_gpu_render(
      uint64_t flags
  );
  bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);

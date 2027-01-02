@@ -1,7 +1,7 @@
 namespace leech
 
 /// Also read by scripts/package-macos.sh. The standalone CLI has no Info.plist.
-priv const VERSION: str = "0.1.11"
+priv const VERSION: str = "0.1.12"
 priv const REPO: str = "cyriltovena/leech"
 priv const FORMULA: str = "cyriltovena/tap/leech"
 

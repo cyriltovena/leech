@@ -62,13 +62,13 @@ To add Leech to your application menu, run `nix profile install .` from this che
 
 Use **Folder…** (`Ctrl+O`) to choose a directory, **Home** to return to your home directory, or **Volumes** to scan a different mount. The picker uses Zenity. **Reveal** asks the desktop file manager to select the item and falls back to opening its parent.
 
-The flake supplies Blood 0.0.25, Clang, wgpu-native and the desktop tools. The graphical view needs a Vulkan driver and a Wayland or X11 session. On x86-64 the Blood compiler requires x86-64-v3. Tested on x86-64 NixOS with Wayland.
+The flake supplies Blood 0.0.30, Clang, wgpu-native and the desktop tools. The graphical view needs a Vulkan driver and a Wayland or X11 session. On x86-64 the Blood compiler requires x86-64-v3. Tested on x86-64 NixOS with Wayland.
 
 The Nix build enables liquid tiles and the 3D view through Vulkan. If a material cannot load, Leech falls back to flat tiles or hides the 3D control. The flake applies `tools/blood-ui-linux-materials.patch` to the pinned Blood UI at compile time. Use `nix develop` or `scripts/build-linux.sh` (Clang 19 or later) for local builds; the stock Linux UI lacks the material registration function. Scans count allocated blocks, skip mounted subdirectories and do not follow directory symlinks. Scan each mounted volume separately. Reflinks can count more than once. The desktop actions use xdg-open and GIO Trash.
 
 The Linux scan lists the Nix store, Cargo registry and Git downloads, Flatpak installations and common distribution package caches for inspection. These totals include installed software and shared data. Leech disables Trash for those trees and their enclosing caches. Use the owning package manager to check what can be removed.
 
-For local development with Blood 0.0.25 already installed, run `nix develop`, then `blood pkg fetch` and `blood test`.
+For local development with Blood 0.0.30 already installed, run `nix develop`, then `blood pkg fetch` and `blood test`.
 
 To smoke-test the packaged renderer without a desktop session, run:
 
@@ -145,7 +145,7 @@ Choose **This PC** to see drives, **Folder…** (`Ctrl+O`) to start at the curre
 .\Leech.exe "D:\Projects"
 ```
 
-**Manual updates** — Some releases omit Windows. [v0.1.11](https://github.com/cyriltovena/leech/releases/tag/v0.1.11) includes `leech-0.1.11-windows-x64.zip` and `SHA256SUMS`. Quit Leech and extract the verified ZIP into a new folder. Keep the previous folder until the new copy opens and scans correctly.
+**Manual updates** — Some releases omit Windows. [v0.1.12](https://github.com/cyriltovena/leech/releases/tag/v0.1.12) includes `leech-0.1.12-windows-x64.zip` and `SHA256SUMS`. Quit Leech and extract the verified ZIP into a new folder. Keep the previous folder until the new copy opens and scans correctly.
 
 **Rescan** (`Ctrl+R`) scans the entire map again and refreshes the scan time and free space. In **Flat**, open a subfolder and press `Ctrl+Shift+R` to scan only that folder and its contents. It becomes the new map root. Use **Folder…** to reopen a parent. If the folder or drive is unavailable, Leech keeps the current map.
 
@@ -198,7 +198,7 @@ Worktrees are for inspection only. Run Git checks only on repositories you trust
 
 ## Build for Windows
 
-Use Blood 0.0.25 on Linux or macOS to generate the Windows build files.
+Use Blood 0.0.30 on Linux or macOS to generate the Windows build files.
 
 ```sh
 blood pkg fetch
@@ -245,12 +245,12 @@ For UI trials, use the same GPU, driver, window size and map view. Measure the 9
 
 ## Build for macOS
 
-Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 or later and [Blood](https://blood-lang.org). The project pins Blood 0.0.25 and the UI library revision.
+Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools with Apple Clang 17 or newer and [Blood](https://blood-lang.org). The project pins Blood 0.0.30 and the UI library revision.
 
 ```sh
 git clone https://github.com/cyriltovena/leech.git
 cd leech
-export BLOOD_TOOLCHAIN=0.0.25
+export BLOOD_TOOLCHAIN=0.0.30
 blood pkg fetch
 blood build leech.main --release -o leech
 ./leech "$HOME"
@@ -261,7 +261,7 @@ blood build leech.main --release -o leech
 The package script builds a universal app for Intel and Apple silicon Macs on macOS 15 or later. Run it on Apple silicon.
 
 ```sh
-BLOOD_TOOLCHAIN=0.0.25 ./scripts/package-macos.sh
+BLOOD_TOOLCHAIN=0.0.30 ./scripts/package-macos.sh
 mkdir -p "$HOME/Applications"
 mv -i dist/Leech.app "$HOME/Applications/"
 ```
@@ -272,7 +272,7 @@ Pass an existing macOS release executable to preserve its architectures and skip
 
 ## Development
 
-On Windows x64 use Blood 0.0.25, Git for Windows, Clang and the Visual Studio C++ tools. Run `blood pkg fetch` first. Windows CI lists tests guarded for other platforms with `blood test --list --tag macos,linux`, then runs `blood test --skip-tag macos --skip-tag linux`. The separate packaged app checks cover junctions and Direct3D.
+On Windows x64 use Blood 0.0.30, Git for Windows, Clang and the Visual Studio C++ tools. Run `blood pkg fetch` first. Windows CI lists tests guarded for other platforms with `blood test --list --tag macos,linux`, then runs `blood test --skip-tag macos --skip-tag linux`. The separate packaged app checks cover junctions and Direct3D.
 
 ```sh
 blood test
@@ -290,4 +290,4 @@ On Windows, `Leech.exe "D:\Projects" --time --recheck` collects cache identities
 
 Set `VERSION` in `updates.blood` for both the standalone binary and the app bundle. Run `./scripts/release-macos.sh` on Apple silicon with the pinned Blood toolchain. Set `BLOOD_ROOT` to its install directory if needed. Attach both universal archives (the CLI and the separate `-app.tar.gz` bundle) and both checksums from `dist/` to the matching stable GitHub release. The formula and cask both use the app archive. The CLI archive is available for standalone use. The tap checks for updates twice an hour.
 
-Keep both Homebrew archives free of Sparkle and the Transfusion plug-in. For a direct distribution, use [Transfusion’s separate staging and signing steps](https://github.com/cyriltovena/transfusion/tree/v0.1.0-alpha.9#release-automation-for-direct-apps) on a copy of `dist/Leech.app` with repository `cyriltovena/leech`. Keep the direct ZIP and signed feed separate from the tap archives.
+Keep both Homebrew archives free of Sparkle and the Transfusion plug-in. For a direct distribution, use [Transfusion’s separate staging and signing steps](https://github.com/cyriltovena/transfusion/tree/v0.1.0-alpha.10#release-automation-for-direct-apps) on a copy of `dist/Leech.app` with repository `cyriltovena/leech`. Keep the direct ZIP and signed feed separate from the tap archives.

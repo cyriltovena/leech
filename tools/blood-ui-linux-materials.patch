@@ -1,12 +1,12 @@
 Linux fragment material slots, adapted from Aravinth-Earth’s Leech PR #22 (1d6882b3).
-Based on Blood UI 427981f4d5a53da52eaa1f70b75170bd23c2de46 (v0.0.25).
+Based on Blood UI c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 (v0.0.30).
 MIT; see tools/blood-ui.LICENSE for the Blood UI copyright and permission notice.
 
 diff --git a/linux/shell_linux.c b/linux/shell_linux.c
-index f79f072..ee982a9 100644
+index ed6c338..d5b5d23 100644
 --- a/linux/shell_linux.c
 +++ b/linux/shell_linux.c
-@@ -1767,6 +1767,22 @@ uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uin
+@@ -2143,6 +2143,22 @@ uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uin
      return ui_gpu_register_face(s->gpu, (uint32_t)face, spec, spec_len, (uint32_t)(weight > 3u ? 3u : weight)) ? 1u : 0u;
  }
 
@@ -29,7 +29,7 @@ index f79f072..ee982a9 100644
  uint64_t blood_linux_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h) {
      BORROW_SHELL(s, host);
      if (!s || !s->gpu || image > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX) return 0;
-@@ -2506,6 +2522,11 @@ uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uin
+@@ -2938,6 +2954,11 @@ uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uin
      return 0;
  }
 
@@ -42,10 +42,10 @@ index f79f072..ee982a9 100644
      (void)host; (void)image; (void)rgba; (void)rgba_len; (void)w; (void)h;
      errno = ENOSYS;
 diff --git a/linux/ui_linux.h b/linux/ui_linux.h
-index 90f19c7..2c2732e 100644
+index 5345197..594636e 100644
 --- a/linux/ui_linux.h
 +++ b/linux/ui_linux.h
-@@ -243,6 +243,8 @@ uint64_t ui_gpu_render_scene(
+@@ -274,6 +274,8 @@ uint64_t ui_gpu_render_scene(
  // before caller glyphs within each layer and draw band. Consumed even on early return.
  void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
  bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
@@ -55,13 +55,13 @@ index 90f19c7..2c2732e 100644
  void     ui_gpu_release_image(UiGpu *g, uint32_t image);
  // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.
 diff --git a/linux/wgpu_linux.c b/linux/wgpu_linux.c
-index b689959..95d6fbf 100644
+index 4c58f3c..d213f64 100644
 --- a/linux/wgpu_linux.c
 +++ b/linux/wgpu_linux.c
 @@ -52,6 +52,8 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
  #define INITIAL_IMAGE_INSTS 1024u
- // Image ids are 1..MAX_IMAGES; 0 names none.
- #define MAX_IMAGES      256u
+ // Image ids are 1..UI_MAX_IMAGES; 0 names none.
+ #define MAX_IMAGES      UI_MAX_IMAGES
 +// The portable quad encoder writes 64 + slot, as on Metal.
 +#define UI_QUAD_MATERIAL_BASE 64u
 
@@ -74,8 +74,8 @@ index b689959..95d6fbf 100644
 +    WGPURenderPipeline  material_pso[UI_LINUX_MATERIAL_SLOTS];
      WGPURenderPipeline  vibrancy_pso;
      WGPURenderPipeline  glyph_pso;
-     WGPURenderPipeline  stroke_pso;
-@@ -274,19 +277,19 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
+     WGPURenderPipeline  color_glyph_pso;
+@@ -279,19 +282,19 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
      map_wait_release(w);
  }
 
@@ -98,7 +98,7 @@ index b689959..95d6fbf 100644
      desc.vertex.entryPoint = sv(vs);
      desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
      desc.primitive.cullMode = WGPUCullMode_None;
-@@ -297,12 +300,12 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
+@@ -302,12 +305,12 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
  }
 
  // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
@@ -113,7 +113,7 @@ index b689959..95d6fbf 100644
  }
 
  static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
-@@ -414,6 +417,45 @@ static void pop_scopes(UiGpu *g, bool *failed) {
+@@ -419,6 +422,45 @@ static void pop_scopes(UiGpu *g, bool *failed) {
      if (is_device_lost(g)) *failed = true;
  }
 
@@ -159,40 +159,67 @@ index b689959..95d6fbf 100644
  // wgpu returns a non-null invalid encoder handle on OOM or device loss; check its error scopes
  // before recording or finishing so invalid encoders are never passed to wgpuCommandEncoderFinish.
  static WGPUCommandEncoder create_encoder_checked(UiGpu *g) {
-@@ -532,12 +574,12 @@ static bool make_pipelines(UiGpu *g) {
+@@ -550,13 +592,13 @@ static bool make_pipelines(UiGpu *g) {
          .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
          .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
      };
 -    g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
 -    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
 -    g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
+-    g->color_glyph_pso = make_pso(g, g->image_pl, "glyph_vs", "color_glyph_fs");
 -    g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
 -    g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
 -    g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
 +    g->quad_pso = make_pso(g, g->frame_pl, g->shader, "quad_vs", "quad_fs");
 +    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, g->shader, "quad_vs", "vibrancy_fs", vib_blend);
 +    g->glyph_pso = make_pso(g, g->frame_pl, g->shader, "glyph_vs", "glyph_fs");
++    g->color_glyph_pso = make_pso(g, g->image_pl, g->shader, "glyph_vs", "color_glyph_fs");
 +    g->tri_pso = make_pso(g, g->frame_pl, g->shader, "tri_vs", "tri_fs");
 +    g->stroke_pso = make_pso(g, g->frame_pl, g->shader, "stroke_vs", "stroke_fs");
 +    g->image_pso = make_pso(g, g->image_pl, g->shader, "image_vs", "image_fs");
-     return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
+     return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->color_glyph_pso && g->stroke_pso && g->image_pso;
  }
 
-@@ -1053,17 +1095,23 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
-     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
+@@ -1121,45 +1163,23 @@ static void ensure_color_atlas(UiGpu *g) {
+     g->color_atlas = im;
  }
 
--// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
--// preserving exact painter's order.
+-// Coalesces contiguous runs of monochrome R8 glyphs vs BGRA8 color-emoji glyphs (marked by
+-// negative color.a) while preserving exact painter's order.
+-static void draw_glyphs(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+-    if (count == 0) return;
+-    if (!g->color_atlas.group && !g->color_atlas_failed) {
+-        draw(rp, g->glyph_pso, first, count);
+-        return;
+-    }
+-    uint32_t i = first, end = first + count;
+-    while (i < end) {
+-        bool is_color = glyph_is_color(&g->glyphs[i]);
+-        uint32_t j = i + 1u;
+-        while (j < end && glyph_is_color(&g->glyphs[j]) == is_color) j++;
+-        if (is_color) {
+-            if (g->color_atlas.group) {
+-                wgpuRenderPassEncoderSetPipeline(rp, g->color_glyph_pso);
+-                wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+-                wgpuRenderPassEncoderSetBindGroup(rp, 1, g->color_atlas.group, 0, NULL);
+-                wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+-            }
+-        } else {
+-            wgpuRenderPassEncoderSetPipeline(rp, g->glyph_pso);
+-            wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+-        }
+-        i = j;
 +static WGPURenderPipeline quad_pipeline(const UiGpu *g, uint32_t kind) {
 +    if (kind == 1u) return g->vibrancy_pso;
 +    if (kind > UI_QUAD_MATERIAL_BASE && kind <= UI_QUAD_MATERIAL_BASE + UI_LINUX_MATERIAL_SLOTS) {
 +        WGPURenderPipeline mat = g->material_pso[kind - UI_QUAD_MATERIAL_BASE - 1];
 +        if (mat) return mat;
-+    }
+     }
 +    return g->quad_pso;
-+}
-+
+ }
+
+-// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
+-// preserving exact painter's order.
 +// Coalesce contiguous runs with the same pipeline without changing painter's order.
  static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
 -    if (count == 0) return;
@@ -209,9 +236,9 @@ index b689959..95d6fbf 100644
          i = j;
      }
  }
-@@ -2001,6 +2049,9 @@ void ui_gpu_destroy(UiGpu *g) {
-     WGPURenderPipeline psos[5] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
-     for (int i = 0; i < 5; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
+@@ -2130,6 +2150,9 @@ void ui_gpu_destroy(UiGpu *g) {
+     WGPURenderPipeline psos[6] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->color_glyph_pso, g->stroke_pso, g->image_pso };
+     for (int i = 0; i < 6; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
      if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);
 +    for (uint32_t i = 0; i < UI_LINUX_MATERIAL_SLOTS; i++) {
 +        if (g->material_pso[i]) wgpuRenderPipelineRelease(g->material_pso[i]);

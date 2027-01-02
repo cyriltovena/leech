@@ -4,20 +4,20 @@ let
   arm = pkgs.stdenv.hostPlatform.isAarch64;
   blood = pkgs.llvmPackages.stdenv.mkDerivation {
     pname = "blood";
-    version = "0.0.25";
+    version = "0.0.30";
     src = pkgs.fetchurl {
-      url = "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-${
+      url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-${
         if arm then "arm64" else "x86_64"
       }.tar.gz";
       sha256 =
         if arm then
-          "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
+          "db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387"
         else
-          "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84";
+          "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab";
     };
     sourceArchive = pkgs.fetchurl {
-      url = "https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25";
-      sha256 = "26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca";
+      url = "https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.30";
+      sha256 = "29e0f3b40f6ef090eb334f1909a25c95c7194065a64277b2a367e8b742040b26";
     };
     dontUnpack = true;
     dontFixup = true;
@@ -48,7 +48,7 @@ let
           pkgs.cacert
         ];
         outputHashMode = "recursive";
-        outputHash = "sha256-6FxOA8V6aPv9NT+LEUXhmnIiFhYsuI+x0jXdbS/VxiA=";
+        outputHash = "sha256-paJkpd6fkwZS6pdiA5hxNRVh+i0F4VDtJPwEa+l6LEo=";
       }
       ''
         export HOME=$TMPDIR/home XDG_CACHE_HOME=$TMPDIR/cache

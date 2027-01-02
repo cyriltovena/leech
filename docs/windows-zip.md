@@ -16,7 +16,7 @@ Validate the ZIP on a supported Windows x64 installation with a standard account
 2. In the download directory, substitute the candidate filename below. Compare the hash with the expected digest and stop on any mismatch. In Explorer, use **Extract All** into a new folder named `Leech essai é` in the user profile.
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath .\leech-0.1.11-windows-x64.zip
+   Get-FileHash -Algorithm SHA256 -LiteralPath .\leech-0.1.12-windows-x64.zip
    ```
 
 3. From the extracted folder, record the signature status and publisher. The preview is unsigned. Record any Windows warning or block and respect local policy.

@@ -1,4 +1,4 @@
-// Blood 0.0.25 pkg/ui/mac/ui_types.h. Keep the host text and image layouts in sync.
+// Blood 0.0.30 pkg/ui/mac/ui_types.h. Keep the host text and image layouts in sync.
 #import <AppKit/AppKit.h>
 #import <simd/simd.h>
 
