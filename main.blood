@@ -267,7 +267,7 @@ priv fn save_summary(d: Disk) -> u8 needs { Skin } {
 /// Shows the window and keeps reading the disk until the user closes it.
 fn window(move app: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost, transfusion.Native, Skin, std.tasks.Tasks, std.os.Libc, Folder } {
     let (w, h) = (1440.0f32, 900.0f32)
-    let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 900.0, min_h_pt: 640.0 })
+    let sh = ui.Window.open(w, h, "Leech", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: std.os.target_os() == 1, min_w_pt: 900.0, min_h_pt: 640.0 })
     if !sh.is_open() { return 2 }
     defer sh.close()
     if std.os.target_os() == 1 { Skin.set_dock_icon() }
