@@ -6,7 +6,7 @@ priv const REPO: str = "cyriltovena/leech"
 priv const FORMULA: str = "cyriltovena/tap/leech"
 
 fn App.can_restart_for_update(a: App) -> bool {
-    !a.reading && !a.busy && a.checking.is_none() && !a.armed && !a.bulk.review && a.bulk.pending == 0
+    !a.reading && !a.busy && !a.navigating && a.checking.is_none() && !a.armed && !a.bulk.review && a.bulk.pending == 0
 }
 
 fn update_config() -> transfusion.Config {

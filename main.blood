@@ -143,7 +143,10 @@ fn work_off(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>, home: 
                 let _ = results.try_send(.Navigated(move result))
             }
             .Navigate { path, mount } => {
-                let result = if std.os.target_os() == 2 { windows_location(path) } else { linux_location(path, mount) }
+                let result = if std.os.target_os() == 1 {
+                    Navigation.Ready { space: space_of(path), now: seconds_now(), whole: path == "/", path: move path }
+                } else if std.os.target_os() == 2 { windows_location(path) }
+                else { linux_location(path, mount) }
                 let _ = results.try_send(.Navigated(move result))
             }
             .Check { node, path, online } => {

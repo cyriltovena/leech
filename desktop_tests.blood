@@ -108,6 +108,60 @@ test "Linux header routes Home, the folder shortcut, and mounted volume selectio
     assert a.jobs.len() == 1 && a.jobs[0] is .Navigate { path, mount } && path == "/mnt/disk" && mount == .Some(57)
 }
 
+@tag("macos")
+test "This Mac rescan refreshes the gauge and time without changing the map root" {
+    if std.os.target_os() != 1 { return }
+    let a = App { place: "/", disk: Disk.new(real_root("/"), 12), whole: true, space: Space { total: 100, free: 25 } }
+    a.resize(1440.0, 900.0)
+    a.disk.merge(one(0, NONE, 10))
+    a.grew(false)
+    let scene = ui.Scene.open<Msg>(2048, a.w, a.h)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains("25 B free of 100 B")
+    assert tube_widths(a, 10.0, 100.0, false).0 == 75.0
+    scene.input_with(mut a, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw, test_action)
+    a.act(.Rescan)
+    assert a.navigating && !a.reading && a.jobs.len() == 1
+    assert a.jobs[0] is .Navigate { path: "/", mount: .None }
+    assert !a.can_restart_for_update()
+    a.jobs.clear()
+    a.take(.Navigated(.Ready { path: "/", space: Space { total: 100, free: 60 }, whole: true, now: 20 }))
+    assert a.jobs.len() == 1 && a.jobs[0] is .Scan
+    assert a.disk.root == "/System/Volumes/Data" && a.place == "/" && a.disk.now == 20
+    a.disk.merge(one(0, NONE, 11))
+    a.grew(false)
+    assert a.changes is .Some(summary) && summary.net == "+1 B"
+    scene.invalidate()
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains("60 B free of 100 B")
+    assert tube_widths(a, 11.0, 100.0, false).0 == 40.0
+}
+
+@tag("macos")
+test "macOS rescan worker reads live volume data for This Mac and a folder" {
+    if std.os.target_os() != 1 { return }
+    provide { std.sys.Host, std.os.Libc, Folder, Volume } {
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        defer (move jobs).release()
+        let results: std.sync.Channel<Done> = std.sync.Channel.unbounded()
+        defer (move results).release()
+        let closing = std.sync.Atomic.new(false)
+        for root in ["/", "/tmp"] {
+            let a = App { place: root.clone(), disk: Disk.new(real_root(root), 1), whole: root == "/" }
+            a.act(.Rescan)
+            assert jobs.try_send(a.jobs[0].clone()) is .Ok
+        }
+        jobs.close()
+        work_off(jobs, results, "", closing)
+        for root in ["/", "/tmp"] {
+            let .Ok(.Navigated(.Ready { path, space, whole, now })) = results.try_recv() else { assert false; return }
+            assert path == root && whole == (root == "/")
+            assert now > 1 && space.total > 0 && space.total == space_of(root).total && space.free <= space.total
+        }
+    }
+}
+
 test "Windows rescan checks the current drive once and keeps the map on failure" {
     if std.os.target_os() != 2 { return }
     let a = App { place: "D:/", disk: Disk.new("D:/", 12), whole: true, space: Space { total: 1000, free: 500 } }
